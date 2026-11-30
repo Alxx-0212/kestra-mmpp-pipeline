@@ -1,0 +1,151 @@
+id: finpay_cell_grist_range_v1
+namespace: finance.finpay
+
+concurrency:
+  limit: 1
+  behavior: QUEUE
+
+variables:
+  cell_cluster_group: "ALL"
+
+triggers:
+  - id: daily_cell_grist_range_0500_wita
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "0 5 * * *"
+    timezone: Asia/Makassar
+    disabled: true
+    inputs:
+      start_date: "{{ trigger.date | dateAdd(-1, 'DAYS') | date('yyyy-MM-dd') }}"
+      end_date: "{{ trigger.date | dateAdd(-1, 'DAYS') | date('yyyy-MM-dd') }}"
+      cluster_id: "ALL"
+      dry_run: false
+      write_grist: true
+
+inputs:
+  - id: start_date
+    type: STRING
+    required: true
+  - id: end_date
+    type: STRING
+    required: true
+  - id: cluster_id
+    type: STRING
+    defaults: "{{ vars.cell_cluster_group }}"
+    description: "One configured cluster, comma-separated cluster group, or ALL. Dates are inclusive."
+  - id: dry_run
+    type: BOOLEAN
+    defaults: true
+  - id: write_grist
+    type: BOOLEAN
+    defaults: false
+  - id: send_telegram
+    type: BOOLEAN
+    defaults: false
+
+tasks:
+  - id: expand_cell_grist_range
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT1M
+    env:
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_format.settings import expand_cell_range
+      from finpay_pipeline.cell_observability import observed
+
+      expand = observed("range_expansion")(expand_cell_range)
+      runs = expand(os.environ["START_DATE"], os.environ["END_DATE"], os.environ["CLUSTER_ID"])
+      Kestra.logger().info("Range ready: " + str(len(runs)) + " sequential cluster/date cohorts")
+      Kestra.outputs({"runs": [dict(run, ordinal=index + 1) for index, run in enumerate(runs)], "count": len(runs)})
+
+  - id: validate_grist_range_targets
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT1M
+    runIf: "{{ inputs.write_grist }}"
+    env:
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+      FINPAY_GRIST_BASE_URL: "{{ secret('FINPAY_GRIST_BASE_URL') }}"
+      FINPAY_GRIST_API_KEY: "{{ secret('FINPAY_GRIST_API_KEY') }}"
+      FINPAY_GRIST_MMPP_DOC_ID: "{{ secret('FINPAY_GRIST_MMPP_DOC_ID') }}"
+      FINPAY_GRIST_GMM_DOC_ID: "{{ secret('FINPAY_GRIST_GMM_DOC_ID') }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_observability import observed
+      from finpay_pipeline_grist.grist_publisher import validate_grist_targets
+
+      validate = observed("target_validation")(validate_grist_targets)
+      Kestra.outputs(validate(
+          os.environ["START_DATE"], os.environ["END_DATE"], os.environ["CLUSTER_ID"],
+          base_url=os.environ["FINPAY_GRIST_BASE_URL"],
+          api_key=os.environ["FINPAY_GRIST_API_KEY"],
+          mmpp_document_id=os.environ["FINPAY_GRIST_MMPP_DOC_ID"],
+          gmm_document_id=os.environ["FINPAY_GRIST_GMM_DOC_ID"],
+      ))
+
+  - id: process_cell_grist_range_sequentially
+    type: io.kestra.plugin.core.flow.ForEach
+    values: "{{ outputs.expand_cell_grist_range.vars.runs }}"
+    concurrencyLimit: 1
+    tasks:
+      - id: log_cell_grist_cohort_started
+        type: io.kestra.plugin.core.log.Log
+        message: "Starting cohort {{ fromJson(taskrun.value).ordinal }}/{{ outputs.expand_cell_grist_range.vars.count }}: cluster={{ fromJson(taskrun.value).cluster_id }}, date={{ fromJson(taskrun.value).report_date }}; open the child execution for live cell progress."
+      - id: process_cell_grist_day
+        type: io.kestra.plugin.core.flow.Subflow
+        namespace: finance.finpay
+        flowId: finpay_cell_grist_day_v1
+        wait: true
+        transmitFailed: true
+        inputs:
+          report_date: "{{ fromJson(taskrun.value).report_date }}"
+          cluster_id: "{{ fromJson(taskrun.value).cluster_id }}"
+          dry_run: "{{ inputs.dry_run }}"
+          write_grist: "{{ inputs.write_grist }}"
+          publication_scope: "history"
+          send_telegram: "{{ inputs.send_telegram }}"
+      - id: log_cell_grist_cohort_completed
+        type: io.kestra.plugin.core.log.Log
+        message: "Completed cohort {{ fromJson(taskrun.value).ordinal }}/{{ outputs.expand_cell_grist_range.vars.count }}: cluster={{ fromJson(taskrun.value).cluster_id }}, date={{ fromJson(taskrun.value).report_date }}"
+
+afterExecution:
+  - id: notify_cell_grist_range_failure_telegram
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT2M
+    runIf: "{{ inputs.dry_run == false and inputs.send_telegram and execution.state != 'SUCCESS' }}"
+    env:
+      TELEGRAM_BOT_TOKEN: "{{ secret('TELEGRAM_BOT_TOKEN') }}"
+      TELEGRAM_CHAT_ID: "{{ secret('TELEGRAM_CHAT_ID') }}"
+      EXECUTION_STATE: "{{ execution.state }}"
+      EXECUTION_ID: "{{ execution.id }}"
+      FLOW_ID: "{{ flow.namespace }}.{{ flow.id }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      WRITE_GRIST: "{{ inputs.write_grist }}"
+      SUMMARY_JSON: "{}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_observability import observed
+      from finpay_pipeline_grist.notifications import notify_from_environment
+
+      notify = observed("telegram")(notify_from_environment)
+      Kestra.outputs(notify(os.environ))

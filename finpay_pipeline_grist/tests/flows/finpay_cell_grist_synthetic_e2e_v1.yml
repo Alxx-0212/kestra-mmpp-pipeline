@@ -1,0 +1,139 @@
+id: finpay_cell_grist_synthetic_e2e_v1
+namespace: finance.finpay.test
+
+concurrency:
+  limit: 1
+  behavior: QUEUE
+
+inputs:
+  - id: mmpp_document_id
+    type: STRING
+    required: true
+  - id: gmm_document_id
+    type: STRING
+    required: true
+
+tasks:
+  - id: persist_synthetic_cell_day
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+    timeout: PT10M
+    outputFiles:
+      - cell_handoff_v1.json
+    env:
+      REPORT_DATE: "2026-10-01"
+      CLUSTER_ID: "412110"
+      FINPAY_DB_HOST: "127.0.0.1"
+      FINPAY_DB_PORT: "25435"
+      FINPAY_DB_NAME: "finpay_grist_test"
+      FINPAY_DB_USER: "finpay_test"
+      FINPAY_DB_PASSWORD: "local-test-only"
+    script: |
+      import hashlib
+      import json
+      import os
+      import zipfile
+      from datetime import date
+      from pathlib import Path
+      from kestra import Kestra
+      from finpay_pipeline.cell_contracts import OBSERVED_CELL_ROSTER, configured_cells, roster_fingerprint
+      from finpay_pipeline.cell_database import preflight_cell_database
+      from finpay_pipeline.cell_format import preprocess_cell_day, persist_cell_day
+      from finpay_pipeline.cell_format.settings import database_target
+      from finpay_pipeline.digipos_scraper import _write_xhr_export
+
+      day = os.environ["REPORT_DATE"]
+      cluster = os.environ["CLUSTER_ID"]
+      account = cluster + "_B"
+      cells = configured_cells({account: OBSERVED_CELL_ROSTER[account]})
+      root = Path.cwd()
+      source_dir = root / "synthetic_sources"
+      source_dir.mkdir(exist_ok=True)
+      export_date = date.fromisoformat(day).strftime("%d-%m-%Y")
+      entries, contents = [], {}
+      for index, cell in enumerate(cells):
+          name = f"{cell.account}-{cell.cell_code}.xlsx"
+          path = source_dir / name
+          row = [
+              index + 1, f"{export_date} 12:00:00", f"000123456789012345{index}",
+              1000, 100, 0, 1100, "Credit", "RECHARGE", "0812345678", "Transaksi Sellthru",
+          ]
+          _write_xhr_export(path, [row])
+          content = path.read_bytes()
+          contents[name] = content
+          entries.append({
+              **cell.to_dict(), "report_date": day, "status": "validated",
+              "footer_total": 1, "validated_rows": 1, "artifact": name,
+              "source_sha256": hashlib.sha256(content).hexdigest(),
+          })
+      manifest = {
+          "schema_version": 1, "report_date": day,
+          "roster_fingerprint": roster_fingerprint(cells), "cells": entries,
+      }
+      bundle = root / "cell_sources_v2.zip"
+      with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_STORED) as archive:
+          archive.writestr("manifest.json", json.dumps(manifest, sort_keys=True))
+          for name, content in contents.items():
+              archive.writestr(name, content)
+      bundle_sha = hashlib.sha256(bundle.read_bytes()).hexdigest()
+      prepared = preprocess_cell_day(
+          str(bundle), bundle_sha, day, cluster,
+      )
+      target = database_target()
+      preflight_cell_database(target, {target}, password=os.environ["FINPAY_DB_PASSWORD"])
+      persisted = persist_cell_day(
+          "cell_prepared_v1.json", prepared["prepared_sha256"],
+          database_password=os.environ["FINPAY_DB_PASSWORD"],
+          publication_scope="history",
+      )
+      Kestra.outputs({
+          "status": persisted["status"], "cluster_id": cluster, "report_date": day,
+          "cells": len(cells), "handoff_sha256": persisted["handoff_sha256"],
+      })
+
+  - id: publish_synthetic_cell_grist
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+    timeout: PT10M
+    inputFiles:
+      cell_handoff_v1.json: "{{ outputs.persist_synthetic_cell_day.outputFiles['cell_handoff_v1.json'] }}"
+    env:
+      HANDOFF_SHA256: "{{ outputs.persist_synthetic_cell_day.vars.handoff_sha256 }}"
+      REFRESH_REQUEST_ID: "{{ execution.id }}"
+      FINPAY_DB_HOST: "127.0.0.1"
+      FINPAY_DB_PORT: "25435"
+      FINPAY_DB_NAME: "finpay_grist_test"
+      FINPAY_DB_USER: "finpay_test"
+      FINPAY_DB_PASSWORD: "local-test-only"
+      FINPAY_GRIST_BASE_URL: "http://127.0.0.1:18485/o/finpay-grist-test"
+      FINPAY_GRIST_API_KEY: "{{ secret('FINPAY_GRIST_TEST_API_KEY') }}"
+      FINPAY_GRIST_MMPP_DOC_ID: "{{ inputs.mmpp_document_id }}"
+      FINPAY_GRIST_GMM_DOC_ID: "{{ inputs.gmm_document_id }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_observability import observed
+      from finpay_pipeline_grist.grist_publisher import publish_cell_grist
+
+      publish = observed("publish_grist_test")(publish_cell_grist)
+      try:
+          result = publish(
+              "cell_handoff_v1.json", os.environ["HANDOFF_SHA256"],
+              database_password=os.environ["FINPAY_DB_PASSWORD"],
+              base_url=os.environ["FINPAY_GRIST_BASE_URL"],
+              api_key=os.environ["FINPAY_GRIST_API_KEY"],
+              mmpp_document_id=os.environ["FINPAY_GRIST_MMPP_DOC_ID"],
+              gmm_document_id=os.environ["FINPAY_GRIST_GMM_DOC_ID"],
+              refresh_request_id=os.environ["REFRESH_REQUEST_ID"],
+          )
+      except Exception as exc:
+          raise RuntimeError("Synthetic Grist publication failed: " + type(exc).__name__) from None
+      Kestra.outputs(result)

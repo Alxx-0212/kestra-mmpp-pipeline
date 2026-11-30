@@ -1,0 +1,87 @@
+services:
+  postgres:
+    image: postgres:18.4
+    pull_policy: if_not_present
+    container_name: finpay-grist-e2e-postgres
+    environment:
+      POSTGRES_DB: finpay_grist_test
+      POSTGRES_USER: finpay_test
+      POSTGRES_PASSWORD: local-test-only
+    ports:
+      - "127.0.0.1:25435:5432"
+    tmpfs:
+      - /var/lib/postgresql:rw,size=512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finpay_test -d finpay_grist_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  grist:
+    image: gristlabs/grist:1.7.22
+    pull_policy: if_not_present
+    container_name: finpay-grist-e2e-grist
+    env_file:
+      - path: ./grist-test.env
+        required: true
+    environment:
+      GRIST_SINGLE_ORG: finpay-grist-test
+    ports:
+      - "127.0.0.1:18485:8484"
+    tmpfs:
+      - /persist:rw,size=1g
+
+  kestra:
+    image: kestra/kestra:v1.3.26
+    pull_policy: if_not_present
+    container_name: finpay-grist-e2e-kestra
+    user: "root"
+    command: ["server", "standalone"]
+    env_file:
+      - path: ./kestra-test.env
+        required: true
+    environment:
+      KESTRA_CONFIGURATION: |
+        datasources:
+          h2:
+            url: jdbc:h2:mem:kestra;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+            username: kestra
+            password: ""
+            driver-class-name: org.h2.Driver
+        kestra:
+          server:
+            basic-auth:
+              username: ${KESTRA_TEST_BASIC_AUTH_USERNAME:?Set KESTRA_TEST_BASIC_AUTH_USERNAME in tests/kestra-test.env}
+              password: ${KESTRA_TEST_BASIC_AUTH_PASSWORD:?Set KESTRA_TEST_BASIC_AUTH_PASSWORD in tests/kestra-test.env}
+          secrets:
+            type: env
+          repository:
+            type: h2
+          queue:
+            type: h2
+          storage:
+            type: local
+            local:
+              base-path: /tmp/kestra-grist-e2e/storage
+          tasks:
+            tmp-dir:
+              path: /tmp/kestra-grist-e2e/tmp
+            python:
+              version: "3.11"
+          plugins:
+            configurations:
+              - type: io.kestra.plugin.scripts.runner.docker.Docker
+                values:
+                  volumeEnabled: true
+                  networkMode: host
+          anonymous-usage-report:
+            enabled: false
+    ports:
+      - "127.0.0.1:18083:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/kestra-grist-e2e:/tmp/kestra-grist-e2e
+      - ./flows:/flows:ro

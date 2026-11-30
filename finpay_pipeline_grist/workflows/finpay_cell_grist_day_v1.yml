@@ -1,0 +1,273 @@
+id: finpay_cell_grist_day_v1
+namespace: finance.finpay
+
+concurrency:
+  limit: 1
+  behavior: QUEUE
+
+inputs:
+  - id: report_date
+    type: STRING
+    required: true
+  - id: cluster_id
+    type: STRING
+    required: true
+  - id: dry_run
+    type: BOOLEAN
+    defaults: true
+  - id: write_grist
+    type: BOOLEAN
+    defaults: false
+  - id: publication_scope
+    type: STRING
+    defaults: "report_date"
+  - id: send_telegram
+    type: BOOLEAN
+    defaults: false
+
+tasks:
+  - id: validate_grist_target
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT1M
+    runIf: "{{ inputs.write_grist }}"
+    env:
+      REPORT_DATE: "{{ inputs.report_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+      FINPAY_GRIST_BASE_URL: "{{ secret('FINPAY_GRIST_BASE_URL') }}"
+      FINPAY_GRIST_API_KEY: "{{ secret('FINPAY_GRIST_API_KEY') }}"
+      FINPAY_GRIST_MMPP_DOC_ID: "{{ secret('FINPAY_GRIST_MMPP_DOC_ID') }}"
+      FINPAY_GRIST_GMM_DOC_ID: "{{ secret('FINPAY_GRIST_GMM_DOC_ID') }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline_grist.grist_publisher import validate_grist_targets
+      from finpay_pipeline.cell_observability import observed
+
+      validate = observed("target_validation")(validate_grist_targets)
+      Kestra.outputs(validate(
+          os.environ["REPORT_DATE"], os.environ["REPORT_DATE"], os.environ["CLUSTER_ID"],
+          base_url=os.environ["FINPAY_GRIST_BASE_URL"],
+          api_key=os.environ["FINPAY_GRIST_API_KEY"],
+          mmpp_document_id=os.environ["FINPAY_GRIST_MMPP_DOC_ID"],
+          gmm_document_id=os.environ["FINPAY_GRIST_GMM_DOC_ID"],
+      ))
+
+  - id: preflight_cell_database
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT1M
+    runIf: "{{ inputs.dry_run == false }}"
+    env:
+      FINPAY_DB_HOST: "{{ secret('FINPAY_GRIST_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_GRIST_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_GRIST_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_GRIST_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_GRIST_DB_PASSWORD') }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_database import preflight_cell_database
+      from finpay_pipeline.cell_format.settings import database_target
+      from finpay_pipeline.cell_observability import observed
+
+      preflight = observed("database_preflight")(preflight_cell_database)
+      target = database_target()
+      Kestra.outputs(preflight(target, {target}, password=os.environ["FINPAY_DB_PASSWORD"]))
+
+  - id: acquire_cell_cluster_day
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-digipos-cell-scraper:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+      volumes:
+        - "/tmp/finpay inbox:/tmp/finpay inbox"
+    timeout: PT6H
+    env:
+      DIGIPOS_PASSWORD: "{{ secret('DIGIPOS_PASSWORD') }}"
+      CELL_INBOX_DIR: "/tmp/finpay inbox"
+      REPORT_DATE: "{{ inputs.report_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+    outputFiles:
+      - cell_sources_v2.zip
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_format import acquire_cell_day, copy_cell_sources_to_inbox
+      from finpay_pipeline.cell_observability import observed
+
+      copy_to_inbox = observed("inbox")(copy_cell_sources_to_inbox)
+      try:
+          result = acquire_cell_day(
+              os.environ["REPORT_DATE"], os.environ["CLUSTER_ID"],
+              os.environ["DIGIPOS_PASSWORD"], os.getcwd(),
+          )
+          inbox = copy_to_inbox(
+              result["source_bundle"], result["source_bundle_sha256"],
+              os.environ["REPORT_DATE"], os.environ["CLUSTER_ID"], os.environ["CELL_INBOX_DIR"],
+          )
+      except Exception as exc:
+          raise RuntimeError("Cell acquisition or inbox persistence failed: " + type(exc).__name__) from None
+      outputs = {key: result[key] for key in (
+          "report_date", "cluster_id", "account", "source_bundle_sha256", "cells",
+      )}
+      outputs["inbox_files"] = inbox["files_copied"]
+      outputs["inbox_generation_sha256"] = inbox["generation_sha256"]
+      Kestra.outputs(outputs)
+
+  - id: preprocess_cell_cluster_day
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT3H
+    inputFiles:
+      cell_sources_v2.zip: "{{ outputs.acquire_cell_cluster_day.outputFiles['cell_sources_v2.zip'] }}"
+    env:
+      SOURCE_BUNDLE_SHA256: "{{ outputs.acquire_cell_cluster_day.vars.source_bundle_sha256 }}"
+      REPORT_DATE: "{{ inputs.report_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+    outputFiles:
+      - cell_prepared_v1.json
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_format import preprocess_cell_day
+
+      try:
+          result = preprocess_cell_day(
+              "cell_sources_v2.zip", os.environ["SOURCE_BUNDLE_SHA256"],
+              os.environ["REPORT_DATE"], os.environ["CLUSTER_ID"],
+          )
+      except Exception as exc:
+          raise RuntimeError("Cell preprocessing failed: " + type(exc).__name__) from None
+      Kestra.outputs(result)
+
+  - id: persist_cell_sources_and_calculations
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT3H
+    retry:
+      type: exponential
+      interval: PT15S
+      maxInterval: PT60S
+      maxAttempts: 3
+    runIf: "{{ inputs.dry_run == false }}"
+    inputFiles:
+      cell_prepared_v1.json: "{{ outputs.preprocess_cell_cluster_day.outputFiles['cell_prepared_v1.json'] }}"
+    env:
+      PREPARED_SHA256: "{{ outputs.preprocess_cell_cluster_day.vars.prepared_sha256 }}"
+      DRY_RUN: "{{ inputs.dry_run }}"
+      PUBLICATION_SCOPE: "{{ inputs.publication_scope }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_GRIST_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_GRIST_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_GRIST_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_GRIST_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_GRIST_DB_PASSWORD') }}"
+    outputFiles:
+      - cell_handoff_v1.json
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_database import safe_cell_database_error
+      from finpay_pipeline.cell_format import persist_cell_day
+
+      try:
+          result = persist_cell_day(
+              "cell_prepared_v1.json", os.environ["PREPARED_SHA256"],
+              database_password=os.environ["FINPAY_DB_PASSWORD"],
+              dry_run=os.environ["DRY_RUN"].lower() == "true",
+              publication_scope=os.environ["PUBLICATION_SCOPE"],
+          )
+      except Exception as exc:
+          raise RuntimeError("Cell database persistence failed: " + safe_cell_database_error(exc)) from None
+      Kestra.outputs(result)
+
+  - id: publish_cell_grist_reports
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT3H
+    retry:
+      type: exponential
+      interval: PT15S
+      maxInterval: PT60S
+      maxAttempts: 3
+    runIf: "{{ inputs.dry_run == false and inputs.write_grist }}"
+    inputFiles:
+      cell_handoff_v1.json: "{{ outputs.persist_cell_sources_and_calculations.outputFiles['cell_handoff_v1.json'] }}"
+    env:
+      HANDOFF_SHA256: "{{ outputs.persist_cell_sources_and_calculations.vars.handoff_sha256 }}"
+      REFRESH_REQUEST_ID: "{{ execution.originalId ?? execution.id }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_GRIST_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_GRIST_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_GRIST_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_GRIST_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_GRIST_DB_PASSWORD') }}"
+      FINPAY_GRIST_BASE_URL: "{{ secret('FINPAY_GRIST_BASE_URL') }}"
+      FINPAY_GRIST_API_KEY: "{{ secret('FINPAY_GRIST_API_KEY') }}"
+      FINPAY_GRIST_MMPP_DOC_ID: "{{ secret('FINPAY_GRIST_MMPP_DOC_ID') }}"
+      FINPAY_GRIST_GMM_DOC_ID: "{{ secret('FINPAY_GRIST_GMM_DOC_ID') }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_observability import observed
+      from finpay_pipeline_grist.grist_publisher import publish_cell_grist
+
+      publish = observed("publish_grist")(publish_cell_grist)
+      try:
+          result = publish(
+              "cell_handoff_v1.json", os.environ["HANDOFF_SHA256"],
+              database_password=os.environ["FINPAY_DB_PASSWORD"],
+              base_url=os.environ["FINPAY_GRIST_BASE_URL"],
+              api_key=os.environ["FINPAY_GRIST_API_KEY"],
+              mmpp_document_id=os.environ["FINPAY_GRIST_MMPP_DOC_ID"],
+              gmm_document_id=os.environ["FINPAY_GRIST_GMM_DOC_ID"],
+              refresh_request_id=os.environ["REFRESH_REQUEST_ID"],
+          )
+      except Exception as exc:
+          raise RuntimeError("FinPay Grist publication failed: " + type(exc).__name__) from None
+      Kestra.outputs(result)
+
+afterExecution:
+  - id: notify_cell_grist_result_telegram
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    timeout: PT2M
+    runIf: "{{ inputs.dry_run == false and inputs.send_telegram }}"
+    env:
+      TELEGRAM_BOT_TOKEN: "{{ secret('TELEGRAM_BOT_TOKEN') }}"
+      TELEGRAM_CHAT_ID: "{{ secret('TELEGRAM_CHAT_ID') }}"
+      EXECUTION_STATE: "{{ execution.state }}"
+      EXECUTION_ID: "{{ execution.id }}"
+      FLOW_ID: "{{ flow.namespace }}.{{ flow.id }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+      START_DATE: "{{ inputs.report_date }}"
+      END_DATE: "{{ inputs.report_date }}"
+      WRITE_GRIST: "{{ inputs.write_grist }}"
+      SUMMARY_JSON: "{{ outputs.preprocess_cell_cluster_day.vars.notification_summary ?? '{}' }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_observability import observed
+      from finpay_pipeline_grist.notifications import notify_from_environment
+
+      notify = observed("telegram")(notify_from_environment)
+      Kestra.outputs(notify(os.environ))

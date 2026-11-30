@@ -1,0 +1,282 @@
+id: finpay_cell_grist_synthetic_range_e2e_v1
+namespace: finance.finpay.test
+
+concurrency:
+  limit: 1
+  behavior: QUEUE
+
+inputs:
+  - id: start_date
+    type: STRING
+    defaults: "2026-10-01"
+  - id: end_date
+    type: STRING
+    defaults: "2026-10-05"
+  - id: mmpp_document_id
+    type: STRING
+    required: true
+  - id: gmm_document_id
+    type: STRING
+    required: true
+
+tasks:
+  - id: validate_synthetic_grist_targets
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+    timeout: PT2M
+    env:
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      CLUSTER_ID: "412110"
+      FINPAY_GRIST_BASE_URL: "http://127.0.0.1:18485/o/finpay-grist-test"
+      FINPAY_GRIST_API_KEY: "{{ secret('FINPAY_GRIST_TEST_API_KEY') }}"
+      FINPAY_GRIST_MMPP_DOC_ID: "{{ inputs.mmpp_document_id }}"
+      FINPAY_GRIST_GMM_DOC_ID: "{{ inputs.gmm_document_id }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_observability import observed
+      from finpay_pipeline_grist.grist_publisher import validate_grist_targets
+
+      validate = observed("synthetic_grist_target_validation")(validate_grist_targets)
+      Kestra.outputs(validate(
+          os.environ["START_DATE"], os.environ["END_DATE"], os.environ["CLUSTER_ID"],
+          base_url=os.environ["FINPAY_GRIST_BASE_URL"],
+          api_key=os.environ["FINPAY_GRIST_API_KEY"],
+          mmpp_document_id=os.environ["FINPAY_GRIST_MMPP_DOC_ID"],
+          gmm_document_id=os.environ["FINPAY_GRIST_GMM_DOC_ID"],
+      ))
+
+  - id: preflight_synthetic_cell_database
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+    timeout: PT2M
+    env:
+      FINPAY_DB_HOST: "127.0.0.1"
+      FINPAY_DB_PORT: "25435"
+      FINPAY_DB_NAME: "finpay_grist_test"
+      FINPAY_DB_USER: "finpay_test"
+      FINPAY_DB_PASSWORD: "local-test-only"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_database import preflight_cell_database
+      from finpay_pipeline.cell_format.settings import database_target
+      from finpay_pipeline.cell_observability import observed
+
+      target = database_target()
+      preflight = observed("synthetic_database_preflight")(preflight_cell_database)
+      preflight(target, {target}, password=os.environ["FINPAY_DB_PASSWORD"])
+      Kestra.outputs({"status": "READY", "database": "finpay_grist_test"})
+
+  - id: prepare_synthetic_cell_range
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+    timeout: PT10M
+    outputFiles:
+      - cell_bulk_prepared_v1.zip
+    env:
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      CLUSTER_ID: "412110"
+    script: |
+      import hashlib
+      import json
+      import os
+      import tempfile
+      import zipfile
+      from datetime import date
+      from pathlib import Path
+      from kestra import Kestra
+      from finpay_pipeline.cell_contracts import configured_cells, roster_fingerprint
+      from finpay_pipeline.cell_format import bulk_pipeline
+      from finpay_pipeline.cell_format.settings import (
+          ROSTER_VERSION, account_settings, selected_clusters,
+      )
+      from finpay_pipeline.cell_observability import observed
+      from finpay_pipeline.digipos_scraper import _write_xhr_export
+
+      start, end = os.environ["START_DATE"], os.environ["END_DATE"]
+      cluster_id = os.environ["CLUSTER_ID"]
+      if (start, end) != ("2026-10-01", "2026-10-05"):
+          raise ValueError("Synthetic range test is fixed to 2026-10-01 through 2026-10-05")
+      clusters = list(selected_clusters(cluster_id))
+      if clusters != ["412110"]:
+          raise ValueError("Synthetic range test must select exactly cluster 412110")
+
+      source_entries, source_members = [], []
+      with tempfile.TemporaryDirectory(prefix="finpay-grist-synthetic-range-") as temporary:
+          root = Path(temporary)
+          for cluster in clusters:
+              account, codes = account_settings(cluster)
+              cells = configured_cells({account: codes})
+              for day_index, report_date in enumerate(bulk_pipeline._dates(start, end)):
+                  daily_dir = root / cluster / report_date
+                  daily_dir.mkdir(parents=True)
+                  cell_entries, artifacts = [], []
+                  export_date = date.fromisoformat(report_date).strftime("%d-%m-%Y")
+                  for position, cell in enumerate(cells, 1):
+                      name = f"{cell.account}-{cell.cell_code}.xlsx"
+                      path = daily_dir / name
+                      credit = 100 + day_index
+                      transaction_id = f"000123456789012345{day_index:02d}{position:02d}"
+                      row = [
+                          position, f"{export_date} 12:00:00", transaction_id,
+                          1000, credit, 0, 1000 + credit, "Credit", "RECHARGE",
+                          "0812345678", "Transaksi Sellthru",
+                      ]
+                      _write_xhr_export(path, [row])
+                      content = path.read_bytes()
+                      artifacts.append((name, content))
+                      cell_entries.append({
+                          **cell.to_dict(), "report_date": report_date,
+                          "status": "validated", "footer_total": 1,
+                          "validated_rows": 1, "artifact": name,
+                          "source_sha256": hashlib.sha256(content).hexdigest(),
+                      })
+
+                  manifest = {
+                      "schema_version": 1, "report_date": report_date,
+                      "roster_fingerprint": roster_fingerprint(cells),
+                      "cells": cell_entries,
+                  }
+                  daily_bundle = daily_dir / "source.zip"
+                  with zipfile.ZipFile(daily_bundle, "w", compression=zipfile.ZIP_STORED) as archive:
+                      archive.writestr("manifest.json", json.dumps(manifest, sort_keys=True))
+                      for name, content in artifacts:
+                          archive.writestr(name, content)
+                  bundle_bytes = daily_bundle.read_bytes()
+                  member_path = bulk_pipeline._daily_source_path(cluster, report_date)
+                  source_members.append((member_path, bundle_bytes))
+                  source_entries.append({
+                      "cluster_id": cluster, "report_date": report_date,
+                      "path": member_path,
+                      "sha256": hashlib.sha256(bundle_bytes).hexdigest(),
+                      "cells": len(codes),
+                  })
+
+          source_bundle = root / "cell_bulk_sources_v1.zip"
+          source_index = {
+              "schema_version": 1, "start_date": start, "end_date": end,
+              "cluster_id": cluster_id, "clusters": clusters,
+              "roster_version": ROSTER_VERSION, "entries": source_entries,
+          }
+          with zipfile.ZipFile(source_bundle, "w", compression=zipfile.ZIP_STORED) as archive:
+              archive.writestr("index.json", json.dumps(source_index, sort_keys=True))
+              for member_path, content in source_members:
+                  archive.writestr(member_path, content)
+          source_sha256 = hashlib.sha256(source_bundle.read_bytes()).hexdigest()
+
+          preprocess = observed("synthetic_range_preprocess")(bulk_pipeline.preprocess_cell_range)
+          result = preprocess(
+              str(source_bundle), source_sha256, start, end, cluster_id,
+              "cell_bulk_prepared_v1.zip",
+          )
+      Kestra.logger().info(
+          f"Prepared synthetic range {start} through {end}: {result['prepared_entries']} cohorts"
+      )
+      Kestra.outputs({
+          "status": result["status"], "start_date": start, "end_date": end,
+          "cluster_id": cluster_id, "cohorts": result["prepared_entries"],
+          "prepared_sha256": result["prepared_bundle_sha256"],
+      })
+
+  - id: persist_synthetic_cell_range
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+    timeout: PT10M
+    inputFiles:
+      cell_bulk_prepared_v1.zip: "{{ outputs.prepare_synthetic_cell_range.outputFiles['cell_bulk_prepared_v1.zip'] }}"
+    outputFiles:
+      - cell_bulk_handoffs_v1.zip
+    env:
+      PREPARED_SHA256: "{{ outputs.prepare_synthetic_cell_range.vars.prepared_sha256 }}"
+      FINPAY_DB_HOST: "127.0.0.1"
+      FINPAY_DB_PORT: "25435"
+      FINPAY_DB_NAME: "finpay_grist_test"
+      FINPAY_DB_USER: "finpay_test"
+      FINPAY_DB_PASSWORD: "local-test-only"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_format.bulk_pipeline import persist_cell_range
+      from finpay_pipeline.cell_observability import observed
+
+      persist = observed("synthetic_range_persist")(persist_cell_range)
+      result = persist(
+          "cell_bulk_prepared_v1.zip", os.environ["PREPARED_SHA256"],
+          database_password=os.environ["FINPAY_DB_PASSWORD"],
+          output_path="cell_bulk_handoffs_v1.zip",
+      )
+      Kestra.logger().info(
+          f"Persisted synthetic range {result['start_date']} through {result['end_date']}"
+      )
+      Kestra.outputs({
+          "status": result["status"], "start_date": result["start_date"],
+          "end_date": result["end_date"], "committed_clusters": result["committed_clusters"],
+          "handoff_sha256": result["handoff_bundle_sha256"],
+      })
+
+  - id: publish_synthetic_cell_grist_range
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting-grist:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+    timeout: PT10M
+    inputFiles:
+      cell_bulk_handoffs_v1.zip: "{{ outputs.persist_synthetic_cell_range.outputFiles['cell_bulk_handoffs_v1.zip'] }}"
+    env:
+      HANDOFF_SHA256: "{{ outputs.persist_synthetic_cell_range.vars.handoff_sha256 }}"
+      REFRESH_REQUEST_ID: "{{ execution.id }}"
+      FINPAY_DB_HOST: "127.0.0.1"
+      FINPAY_DB_PORT: "25435"
+      FINPAY_DB_NAME: "finpay_grist_test"
+      FINPAY_DB_USER: "finpay_test"
+      FINPAY_DB_PASSWORD: "local-test-only"
+      FINPAY_GRIST_BASE_URL: "http://127.0.0.1:18485/o/finpay-grist-test"
+      FINPAY_GRIST_API_KEY: "{{ secret('FINPAY_GRIST_TEST_API_KEY') }}"
+      FINPAY_GRIST_MMPP_DOC_ID: "{{ inputs.mmpp_document_id }}"
+      FINPAY_GRIST_GMM_DOC_ID: "{{ inputs.gmm_document_id }}"
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.cell_observability import observed
+      from finpay_pipeline_grist.grist_publisher import publish_cell_grist_range
+
+      publish = observed("publish_grist_range_test")(publish_cell_grist_range)
+      try:
+          result = publish(
+              "cell_bulk_handoffs_v1.zip", os.environ["HANDOFF_SHA256"],
+              database_password=os.environ["FINPAY_DB_PASSWORD"],
+              base_url=os.environ["FINPAY_GRIST_BASE_URL"],
+              api_key=os.environ["FINPAY_GRIST_API_KEY"],
+              mmpp_document_id=os.environ["FINPAY_GRIST_MMPP_DOC_ID"],
+              gmm_document_id=os.environ["FINPAY_GRIST_GMM_DOC_ID"],
+              refresh_request_id=os.environ["REFRESH_REQUEST_ID"],
+          )
+      except Exception as exc:
+          raise RuntimeError("Synthetic Grist range publication failed: " + type(exc).__name__) from None
+      if (result.get("start_date") != os.environ["START_DATE"]
+              or result.get("end_date") != os.environ["END_DATE"]):
+          raise RuntimeError("Synthetic Grist publication returned a different date range")
+      Kestra.outputs(result)

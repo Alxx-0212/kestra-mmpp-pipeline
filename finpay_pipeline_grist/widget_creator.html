@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="grist-plugin-api.js"></script>
+  <style>
+    :root { color-scheme: light; font: 12px Arial, sans-serif; color: #111; background: #fff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; overflow: hidden; background: #fff; }
+    #toolbar { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 4px 8px; border-bottom: 1px solid #b7b7b7; }
+    #toolbar label { font-weight: 700; }
+    #cluster { min-width: 140px; height: 28px; border: 1px solid #777; background: #fff; color: #111; font: inherit; }
+    #roles { display: flex; align-items: stretch; gap: 2px; height: 30px; }
+    .role { padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: #fff; color: #222; font: inherit; cursor: pointer; }
+    .role[aria-selected="true"] { border-bottom-color: #284c73; font-weight: 700; }
+    #status { min-height: 21px; padding: 3px 8px; color: #444; }
+    #viewport { width: 100%; height: calc(100vh - 60px); overflow: auto; background: #fff; }
+    table { border-collapse: collapse; table-layout: fixed; background: #fff; }
+    td { box-sizing: border-box; padding: 2px 4px; height: 21px; overflow: hidden; }
+    td input { display: block; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; }
+    td input:focus { outline: 1px solid #284c73; outline-offset: -1px; background: #fffef2; }
+    .empty { padding: 12px; color: #555; }
+    .error { color: #8b1e1e; }
+  </style>
+</head>
+<body>
+  <div id="toolbar">
+    <label for="cluster">Cluster</label>
+    <select id="cluster" aria-label="Cluster"></select>
+    <div id="roles" role="tablist" aria-label="Report type"></div>
+  </div>
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="viewport"></div>
+
+  <script id="formula-engine">
+    (function (global) {
+      "use strict";
+
+      function recalculateSummaryPreview(matrix, manualValues) {
+        const layout = matrix.layout;
+        if (!layout || layout.role !== "summary" || layout.layout_version !== 5) {
+          throw new Error("unsupported summary layout");
+        }
+        const preview = matrix.previewRows.map((row) => row.slice());
+        const rowKeys = matrix.rowKeys;
+        if (!Array.isArray(rowKeys) || rowKeys.length !== preview.length || !layout.date_ranges?.length) {
+          throw new Error("summary layout is incomplete");
+        }
+        const blocks = layout.blocks.filter((block) => block.cell_code);
+        if (!blocks.length || new Set(blocks.map((block) => block.cell_code)).size !== blocks.length) {
+          throw new Error("summary cell blocks are incomplete");
+        }
+        const running = Object.fromEntries(blocks.map((block) => [block.cell_code, 0]));
+        const priorBank = Object.fromEntries(blocks.map((block) => [block.cell_code, 0]));
+        const indexed = layout.date_ranges.map((area) => {
+          const first = area.start_row - 1;
+          const last = area.end_row;
+          if (!Number.isInteger(first) || !Number.isInteger(last) || first < 0 || last <= first || last > preview.length) {
+            throw new Error("invalid summary date range");
+          }
+          const rows = new Map();
+          for (let index = first; index < last; index += 1) {
+            if (rows.has(rowKeys[index])) throw new Error("duplicate date row key");
+            rows.set(rowKeys[index], index);
+          }
+          for (const key of ["MANDIRI:net:Total", "CASH:cash:RUNNING TOTAL", "CASH:cash:MANDIRI", "CASH:cash:SELISIH"]) {
+            if (!rows.has(key)) throw new Error("summary cash row is missing");
+          }
+          return { date: area.report_date, rows };
+        });
+        indexed.forEach((day, dayIndex) => {
+          const next = indexed[dayIndex + 1];
+          for (const block of blocks) {
+            const code = block.cell_code;
+            const debit = block.start_column - 1;
+            const credit = debit + 1;
+            const total = preview[day.rows.get("MANDIRI:net:Total")][debit];
+            if (!Number.isSafeInteger(total)) throw new Error("MANDIRI total is not an exact integer");
+            let defaultBank = "PENDING NEXT DAY";
+            if (next && next.rows.has("DETAIL:CASHOUT APOLLO")) {
+              defaultBank = preview[next.rows.get("DETAIL:CASHOUT APOLLO")][credit];
+            }
+            const dayInputs = manualValues[day.date] || {};
+            const bank = Object.prototype.hasOwnProperty.call(dayInputs, code) ? dayInputs[code] : defaultBank;
+            if (!(Number.isSafeInteger(bank) || bank === "PENDING NEXT DAY")) {
+              throw new Error("manual MANDIRI value is not an exact integer");
+            }
+            const current = Number.isSafeInteger(priorBank[code]) && priorBank[code] > 0
+              ? total : running[code] + total;
+            if (!Number.isSafeInteger(current)) throw new Error("cash running total exceeds the exact integer range");
+            const difference = Number.isSafeInteger(bank) && bank !== 0 ? bank - current : "";
+            const status = difference === "" ? "PENDING TRANSFER"
+              : difference === 0 ? "SESUAI" : difference > 0 ? "LEBIH BAYAR" : "KURANG BAYAR";
+            preview[day.rows.get("CASH:cash:RUNNING TOTAL")].splice(debit, 3, current, "", "");
+            preview[day.rows.get("CASH:cash:MANDIRI")].splice(debit, 3, bank, "", "");
+            preview[day.rows.get("CASH:cash:SELISIH")].splice(debit, 3, difference, status, "");
+            running[code] = current;
+            priorBank[code] = bank;
+          }
+        });
+        return preview;
+      }
+
+      function selectLatestManualInput(events, resetEpochs) {
+        const latest = new Map();
+        for (const event of events) {
+          const key = `${event.ReportDate}|${event.CellCode}`;
+          if (event.UpdatedEpoch < (resetEpochs.get(key) || 0)) continue;
+          const current = latest.get(key);
+          if (!current || event.id > current.id) latest.set(key, event);
+        }
+        return latest;
+      }
+
+      global.recalculateSummaryPreview = recalculateSummaryPreview;
+      global.selectLatestManualInput = selectLatestManualInput;
+    })(window);
+  </script>
+
+  <script>
+    (function () {
+      "use strict";
+      const TABLE_BATCHES = "FinPayCellBatches";
+      const TABLE_MATRICES = "FinPayCellMatrices";
+      const TABLE_ROWS = "FinPayCellRows";
+      const TABLE_INPUTS = "FinPayCellInputs";
+      const TABLE_RESETS = "FinPayCellResets";
+      const roles = ["summary", "invoice", "unusual", "reversal"];
+      const clusterSelect = document.getElementById("cluster");
+      const roleRoot = document.getElementById("roles");
+      const status = document.getElementById("status");
+      const viewport = document.getElementById("viewport");
+      let selectedCluster = "";
+      let selectedRole = "summary";
+      let saving = false;
+      let latest = null;
+
+      function jsonValue(value, fallback) {
+        if (typeof value !== "string" || !value) return fallback;
+        try { return JSON.parse(value); } catch (_) { throw new Error("A Grist report field contains invalid JSON."); }
+      }
+
+      async function tableRows(tableId) {
+        const data = await grist.raw.docApi.fetchTable(tableId);
+        if (!data || !Array.isArray(data.id)) throw new Error("Grist table data is unavailable.");
+        const columns = Object.keys(data).filter((key) => key !== "id");
+        return data.id.map((id, index) => {
+          const row = { id };
+          for (const column of columns) row[column] = data[column][index];
+          return row;
+        });
+      }
+
+      function roleButton(role) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "role";
+        button.textContent = role[0].toUpperCase() + role.slice(1);
+        button.setAttribute("role", "tab");
+        button.setAttribute("aria-selected", String(role === selectedRole));
+        button.addEventListener("click", () => {
+          selectedRole = role;
+          render(latest);
+        });
+        return button;
+      }
+
+      function statusText(message, isError) {
+        status.textContent = message;
+        status.className = isError ? "error" : "";
+      }
+
+      async function refresh(force = false) {
+        if (saving && !force) return;
+        try {
+          const [batches, matrices, rows, inputs, resets] = await Promise.all([
+            tableRows(TABLE_BATCHES), tableRows(TABLE_MATRICES), tableRows(TABLE_ROWS),
+            tableRows(TABLE_INPUTS), tableRows(TABLE_RESETS),
+          ]);
+          latest = { batches, matrices, rows, inputs, resets };
+          const available = batches
+            .filter((item) => Number.isInteger(item.ActiveEpoch) && item.ActiveEpoch > 0
+              && (item.Status === "COMPLETE"
+                || (item.Status === "PREPARING" && item.PendingEpoch === 0)
+                || ((item.Status === "IN_FLIGHT" || item.Status === "PENDING")
+                  && item.PendingEpoch !== item.ActiveEpoch)))
+            .sort((a, b) => String(a.ClusterAlias).localeCompare(String(b.ClusterAlias)));
+          const prior = selectedCluster;
+          clusterSelect.replaceChildren();
+          for (const batch of available) {
+            const option = document.createElement("option");
+            option.value = batch.ClusterId;
+            option.textContent = `${batch.ClusterAlias} (${batch.ClusterId})`;
+            clusterSelect.append(option);
+          }
+          if (available.some((item) => item.ClusterId === prior)) selectedCluster = prior;
+          else selectedCluster = available[0]?.ClusterId || "";
+          clusterSelect.value = selectedCluster;
+          clusterSelect.onchange = () => { selectedCluster = clusterSelect.value; render(latest); };
+          roleRoot.replaceChildren(...roles.map(roleButton));
+          render(latest);
+        } catch (_) {
+          statusText("Unable to read the FinPay Grist tables. Check widget access and document setup.", true);
+        }
+      }
+
+      function formatNumber(value, style) {
+        if (typeof value !== "number" || !Number.isFinite(value)) return String(value ?? "");
+        if (style.number_type !== "NUMBER") return String(value);
+        const pattern = style.number_pattern || "#,##0";
+        if (pattern === "0") return String(value);
+        if (pattern.includes(";(#,##0);-")) {
+          if (value === 0) return "-";
+          const absolute = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(Math.abs(value));
+          return value < 0 ? `(${absolute})` : absolute;
+        }
+        return new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(value);
+      }
+
+      function borderStyle(border) {
+        if (!Array.isArray(border) || border[0] === "NONE") return "none";
+        const widths = { SOLID: 1, DOTTED: 1, DASHED: 1, SOLID_MEDIUM: 2, SOLID_THICK: 3, DOUBLE: 3 };
+        const kinds = { DOTTED: "dotted", DASHED: "dashed", DOUBLE: "double" };
+        const width = widths[border[0]];
+        if (!width) throw new Error("Unsupported report border style.");
+        const color = typeof border[1] === "string" && /^[0-9A-F]{6}$/i.test(border[1]) ? `#${border[1]}` : "#111111";
+        return `${width}px ${kinds[border[0]] || "solid"} ${color}`;
+      }
+
+      function applyStyle(cell, style, layout, rowIndex, columnIndex) {
+        if (!style) return;
+        if (!/^[0-9A-F]{6}$/i.test(style.background) || !/^[0-9A-F]{6}$/i.test(style.foreground)) {
+          throw new Error("Invalid report color.");
+        }
+        cell.style.backgroundColor = `#${style.background}`;
+        cell.style.color = `#${style.foreground}`;
+        cell.style.fontFamily = style.family || "Arial";
+        cell.style.fontSize = `${Number(style.size) || 10}px`;
+        cell.style.fontWeight = style.bold ? "700" : "400";
+        cell.style.textAlign = String(style.align || "LEFT").toLowerCase();
+        cell.style.verticalAlign = String(style.vertical || "MIDDLE").toLowerCase();
+        cell.style.whiteSpace = style.wrap === "WRAP" ? "normal" : "nowrap";
+        cell.style.overflow = style.wrap === "CLIP" ? "hidden" : "visible";
+        cell.style.textOverflow = style.wrap === "CLIP" ? "clip" : "initial";
+        for (const side of ["top", "right", "bottom", "left"]) {
+          cell.style[`border${side[0].toUpperCase()}${side.slice(1)}`] = borderStyle(style.borders?.[side]);
+        }
+        const contract = layout.style_contract;
+        const freezeRows = contract.frozen_rows || 0;
+        const freezeCols = contract.frozen_columns || 0;
+        if (rowIndex < freezeRows || columnIndex < freezeCols) {
+          cell.style.position = "sticky";
+          cell.style.zIndex = rowIndex < freezeRows && columnIndex < freezeCols ? "4" : "3";
+          if (rowIndex < freezeRows) cell.style.top = `${rowIndex * 21}px`;
+          if (columnIndex < freezeCols) {
+            cell.style.left = `${contract.widths.slice(0, columnIndex).reduce((sum, width) => sum + width, 0)}px`;
+          }
+        }
+      }
+
+      function matrixRows(matrix, role, allowManualInputs) {
+        const layout = matrix.layout;
+        const catalog = layout.style_catalog;
+        const merges = new Map();
+        const covered = new Set();
+        for (const [firstRow, lastRow, firstCol, lastCol] of layout.style_contract.merges || []) {
+          merges.set(`${firstRow}:${firstCol}`, [lastRow - firstRow, lastCol - firstCol]);
+          for (let row = firstRow; row < lastRow; row += 1) {
+            for (let column = firstCol; column < lastCol; column += 1) {
+              if (row !== firstRow || column !== firstCol) covered.add(`${row}:${column}`);
+            }
+          }
+        }
+        const editByCell = new Map((layout.editable_inputs || []).map((input) => [
+          `${input.row - 1}:${input.column - 1}`, input,
+        ]));
+        const table = document.createElement("table");
+        table.setAttribute("aria-label", `${role} report matrix`);
+        const colgroup = document.createElement("colgroup");
+        for (const width of layout.style_contract.widths) {
+          const col = document.createElement("col");
+          col.style.width = `${width}px`;
+          colgroup.append(col);
+        }
+        table.append(colgroup);
+        const body = document.createElement("tbody");
+        for (let rowIndex = 0; rowIndex < matrix.rows.length; rowIndex += 1) {
+          const reportRow = matrix.rows[rowIndex];
+          const values = reportRow.preview;
+          const styleCodes = reportRow.styleCodes;
+          const tr = document.createElement("tr");
+          tr.style.height = "21px";
+          for (let columnIndex = 0; columnIndex < layout.style_contract.width; columnIndex += 1) {
+            const cellKey = `${rowIndex}:${columnIndex}`;
+            if (covered.has(cellKey)) continue;
+            const td = document.createElement("td");
+            const span = merges.get(cellKey);
+            if (span) {
+              td.rowSpan = span[0] || 1;
+              td.colSpan = span[1] || 1;
+              td.style.width = `${layout.style_contract.widths.slice(columnIndex, columnIndex + td.colSpan).reduce((sum, width) => sum + width, 0)}px`;
+            }
+            const code = styleCodes[columnIndex];
+            const style = Number.isInteger(code) ? catalog[code] : null;
+            applyStyle(td, style, layout, rowIndex, columnIndex);
+            const edit = editByCell.get(cellKey);
+            if (edit && allowManualInputs) {
+              const input = document.createElement("input");
+              input.type = "text";
+              input.inputMode = "numeric";
+              input.autocomplete = "off";
+              input.setAttribute("aria-label", `MANDIRI ${edit.cell_code} ${edit.report_date}`);
+              const dayInputs = matrix.manualValues[edit.report_date] || {};
+              const hasManual = Object.prototype.hasOwnProperty.call(dayInputs, edit.cell_code);
+              const manual = dayInputs[edit.cell_code];
+              const visible = hasManual ? manual : values[columnIndex];
+              input.value = formatNumber(visible, style || {});
+              input.addEventListener("focus", () => {
+                input.value = hasManual
+                  ? String(manual) : typeof visible === "number" ? String(visible) : String(visible || "");
+              });
+              input.addEventListener("change", () => saveManualInput(matrix, edit, input));
+              input.addEventListener("blur", () => { input.value = formatNumber(visible, style || {}); });
+              td.append(input);
+            } else {
+              const value = values[columnIndex] ?? "";
+              td.textContent = formatNumber(value, style || {});
+            }
+            tr.append(td);
+          }
+          body.append(tr);
+        }
+        table.append(body);
+        return table;
+      }
+
+      function parseManualInput(value) {
+        const clean = value.trim();
+        if (!clean) return null;
+        const grouped = /^-?\d{1,3}(?:\.\d{3})+$/.test(clean);
+        const integer = /^-?\d+$/.test(clean);
+        if (!grouped && !integer) throw new Error("Enter a whole-rupiah integer or leave the input blank.");
+        const parsed = Number(grouped ? clean.replaceAll(".", "") : clean);
+        if (!Number.isSafeInteger(parsed)) throw new Error("Input is outside the exact rupiah range.");
+        return parsed;
+      }
+
+      function uniqueInputId() {
+        return window.crypto?.randomUUID ? window.crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      }
+
+      function buildMatrix(meta, records, batch, inputRecords, resetRecords) {
+        const layout = jsonValue(meta.LayoutJson, null);
+        if (!layout || layout.row_count !== records.length || layout.style_contract.width !== meta.Width) {
+          throw new Error("Grist matrix metadata does not match its rows.");
+        }
+        const sorted = records.slice().sort((a, b) => a.RowIndex - b.RowIndex);
+        const matrixRows = sorted.map((row, index) => {
+          if (row.RowIndex !== index + 1) throw new Error("Grist report row sequence is incomplete.");
+          const values = jsonValue(row.ValuesJson, []);
+          const preview = jsonValue(row.PreviewJson, []);
+          const styleCodes = jsonValue(row.StyleCodesJson, []);
+          if (!Array.isArray(values) || values.length !== meta.Width
+              || !Array.isArray(preview) || preview.length !== meta.Width
+              || !Array.isArray(styleCodes) || styleCodes.length !== meta.Width) {
+            throw new Error("Grist report row dimensions are invalid.");
+          }
+          if ((layout.editable_inputs || []).some((input) => input.row === index + 1
+              && input.report_date !== row.ReportDate)) {
+            throw new Error("Grist editable input does not match its report row.");
+          }
+          for (const code of styleCodes) {
+            if (code !== null && (!Number.isInteger(code) || !layout.style_catalog[code])) {
+              throw new Error("Grist report style code is invalid.");
+            }
+          }
+          return {
+            id: row.id,
+            rowKey: row.RowKey,
+            reportDate: row.ReportDate,
+            values,
+            preview,
+            styleCodes,
+          };
+        });
+        const manualValues = {};
+        if (meta.Role === "summary") {
+          const allowedInputs = new Set((layout.editable_inputs || []).map((input) => `${input.report_date}|${input.cell_code}`));
+          const validCells = new Set((layout.blocks || []).map((item) => item.cell_code).filter(Boolean));
+          const latestResetEpoch = new Map();
+          for (const item of resetRecords.filter((record) => record.ClusterId === meta.ClusterId)) {
+            if (!Number.isInteger(item.Epoch) || item.Epoch <= 0) {
+              throw new Error("Grist reset record epoch is invalid.");
+            }
+            if (item.Epoch > batch.ActiveEpoch) continue;
+            if (item.Company !== meta.Company || item.ClusterAlias !== meta.ClusterAlias
+                || !validCells.has(item.CellCode)
+                || item.RecordKey !== `${item.ClusterId}:${item.Epoch}:${item.ReportDate}:${item.CellCode}`) {
+              throw new Error("Grist reset record identity is invalid.");
+            }
+            const key = `${item.ReportDate}|${item.CellCode}`;
+            latestResetEpoch.set(key, Math.max(latestResetEpoch.get(key) || 0, item.Epoch));
+          }
+          const seenInputs = new Set();
+          const validatedInputs = [];
+          for (const item of inputRecords.filter((record) => record.ClusterId === meta.ClusterId)) {
+            const key = `${item.ReportDate}|${item.CellCode}`;
+            if (item.Company !== meta.Company || item.ClusterAlias !== meta.ClusterAlias
+                || !validCells.has(item.CellCode)
+                || typeof item.RecordKey !== "string"
+                || !item.RecordKey.startsWith(`${item.ClusterId}:${item.ReportDate}:${item.CellCode}:`)
+                || !Number.isInteger(item.UpdatedEpoch) || item.UpdatedEpoch < 0
+                || item.UpdatedEpoch > batch.ActiveEpoch
+                || (item.Value !== null && !Number.isSafeInteger(item.Value))
+                || !Number.isInteger(item.id) || seenInputs.has(item.RecordKey)) {
+              throw new Error("Grist manual input identity or value is invalid.");
+            }
+            seenInputs.add(item.RecordKey);
+            validatedInputs.push(item);
+          }
+          const latestInputs = window.selectLatestManualInput(validatedInputs, latestResetEpoch);
+          for (const [key, item] of latestInputs) {
+            if (allowedInputs.has(key) && Number.isSafeInteger(item.Value)
+                && item.UpdatedEpoch >= (latestResetEpoch.get(key) || 0)) {
+              manualValues[item.ReportDate] ||= {};
+              manualValues[item.ReportDate][item.CellCode] = item.Value;
+            }
+          }
+        }
+        return {
+          meta,
+          layout,
+          rows: matrixRows,
+          previewRows: matrixRows.map((row) => row.preview),
+          rowKeys: matrixRows.map((row) => row.rowKey),
+          manualValues,
+        };
+      }
+
+      async function saveManualInput(matrix, edit, input) {
+        if (saving) return;
+        const batch = latest?.batches.find((item) => item.ClusterId === matrix.meta.ClusterId);
+        if (!batch || batch.Status !== "COMPLETE" || batch.ActiveEpoch !== matrix.meta.Epoch) {
+          statusText("Inputs are locked while the report is being published.", true);
+          await refresh(true);
+          return;
+        }
+        let value;
+        try { value = parseManualInput(input.value); }
+        catch (error) { statusText(error.message, true); input.focus(); return; }
+        saving = true;
+        let manualSaved = false;
+        statusText("Saving input and recalculating cash rows...", false);
+        try {
+          const beforeBatches = await tableRows(TABLE_BATCHES);
+          const beforeBatch = beforeBatches.find((item) => item.ClusterId === matrix.meta.ClusterId);
+          if (!beforeBatch || beforeBatch.Status !== "COMPLETE" || beforeBatch.ActiveEpoch !== matrix.meta.Epoch) {
+            statusText("Inputs are locked while the report is being published.", true);
+            await refresh(true);
+            return;
+          }
+          const nextManual = JSON.parse(JSON.stringify(matrix.manualValues));
+          nextManual[edit.report_date] ||= {};
+          if (value === null) delete nextManual[edit.report_date][edit.cell_code];
+          else nextManual[edit.report_date][edit.cell_code] = value;
+          if (!Object.keys(nextManual[edit.report_date]).length) delete nextManual[edit.report_date];
+          const preview = window.recalculateSummaryPreview(matrix, nextManual);
+          matrix.rows = matrix.rows.map((row, index) => ({ ...row, preview: preview[index] }));
+          viewport.replaceChildren(matrixRows(matrix, "summary", false));
+          statusText("Recalculating cash rows and saving input...", false);
+          const recordKey = `${matrix.meta.ClusterId}:${edit.report_date}:${edit.cell_code}:${uniqueInputId()}`;
+          const fields = {
+            RecordKey: recordKey,
+            ClusterId: matrix.meta.ClusterId,
+            ClusterAlias: beforeBatch.ClusterAlias,
+            Company: beforeBatch.Company,
+            ReportDate: edit.report_date,
+            CellCode: edit.cell_code,
+            Value: value,
+            UpdatedEpoch: beforeBatch.ActiveEpoch,
+            UpdatedAt: new Date().toISOString(),
+          };
+          try {
+            await grist.getTable(TABLE_INPUTS).create([{ fields }]);
+          } catch (_) {
+            const currentInputs = await tableRows(TABLE_INPUTS);
+            const saved = currentInputs.find((item) => item.RecordKey === recordKey);
+            if (!saved || Object.entries(fields).some(([key, expected]) => saved[key] !== expected)) {
+              throw new Error("Manual input write could not be confirmed.");
+            }
+          }
+          manualSaved = true;
+          const revision = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          await grist.getTable(TABLE_BATCHES).update([{
+            id: beforeBatch.id,
+            fields: { InputRevision: revision },
+          }]);
+          await refresh(true);
+          const activeBatch = latest?.batches.find((item) => item.ClusterId === matrix.meta.ClusterId);
+          const resetAfterEdit = activeBatch && latest.resets.some((item) => item.ClusterId === matrix.meta.ClusterId
+            && item.ReportDate === edit.report_date && item.CellCode === edit.cell_code
+            && item.Epoch > beforeBatch.ActiveEpoch && item.Epoch <= activeBatch.ActiveEpoch);
+          statusText(resetAfterEdit
+            ? "Input was stored, then masked by a source correction. Re-enter it after publication."
+            : "Input saved; cash totals recalculated.", Boolean(resetAfterEdit));
+        } catch (_) {
+          await refresh(true);
+          statusText(manualSaved
+            ? "Input saved; other report views may need refresh."
+            : "Input was not saved. Check the document permissions and retry.", !manualSaved);
+        } finally {
+          saving = false;
+        }
+      }
+
+      function render(data) {
+        viewport.replaceChildren();
+        if (!data || !selectedCluster) {
+          statusText("No completed FinPay reports in this document.", false);
+          viewport.append(Object.assign(document.createElement("div"), { className: "empty", textContent: "No published reports." }));
+          return;
+        }
+        const batch = data.batches.find((item) => item.ClusterId === selectedCluster);
+        const visibleActive = batch && Number.isInteger(batch.ActiveEpoch) && batch.ActiveEpoch > 0
+          && (batch.Status === "COMPLETE"
+            || (batch.Status === "PREPARING" && batch.PendingEpoch === 0)
+            || ((batch.Status === "IN_FLIGHT" || batch.Status === "PENDING")
+              && batch.PendingEpoch !== batch.ActiveEpoch));
+        if (!visibleActive) {
+          statusText("The selected cluster has no complete publication.", false);
+          return;
+        }
+        const metadata = data.matrices.find((item) => item.ClusterId === selectedCluster
+          && item.Role === selectedRole && item.Epoch === batch.ActiveEpoch);
+        const reportRows = data.rows.filter((item) => item.ClusterId === selectedCluster
+          && item.Role === selectedRole && item.Epoch === batch.ActiveEpoch);
+        if (!metadata || reportRows.length === 0) {
+          statusText("The selected report matrix is unavailable.", true);
+          return;
+        }
+        try {
+          const matrix = buildMatrix(metadata, reportRows, batch, data.inputs, data.resets);
+          if (selectedRole === "summary") {
+            const preview = window.recalculateSummaryPreview(matrix, matrix.manualValues);
+            matrix.rows = matrix.rows.map((row, index) => ({ ...row, preview: preview[index] }));
+          }
+          viewport.append(matrixRows(matrix, selectedRole, batch.Status === "COMPLETE"));
+          statusText(batch.Status === "COMPLETE"
+            ? `${batch.ClusterAlias} | ${selectedRole} | ${reportRows.length} rows`
+            : `${batch.ClusterAlias} | ${selectedRole} | showing the last verified report; inputs are locked during publication`, false);
+        } catch (_) {
+          statusText("The selected report matrix failed its integrity checks.", true);
+        }
+      }
+
+      grist.ready({ requiredAccess: "full" });
+      grist.onRecords(() => { if (!saving) refresh(); });
+      refresh();
+    })();
+  </script>
+</body>
+</html>
