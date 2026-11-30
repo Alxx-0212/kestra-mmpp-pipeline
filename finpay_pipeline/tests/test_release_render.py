@@ -13,7 +13,7 @@ from finpay_pipeline.tests.render_finpay_release import (
 class ReleaseRenderTests(unittest.TestCase):
     source = Path(__file__).resolve().parents[1] / "workflows"
     images = {
-        name: f"registry.example/finpay/image-{index}@sha256:{str(index) * 64}"
+        name: f"registry.example/finpay/image-{index}@sha256:{hashlib.sha256(name.encode()).hexdigest()}"
         for index, name in enumerate(IMAGE_ARGUMENTS, start=1)
     }
 

@@ -309,11 +309,11 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_bulk_v1.yml").read_text()
         for setting in (
             "cell_cluster_group", "cell_spreadsheet_id", "cell_spreadsheet_name",
-            "legacy_spreadsheet_id", "cell_worksheet_ids_json",
+            "cell_worksheet_ids_json",
         ):
             self.assertIn(f"{setting}:", flow)
         self.assertIn("cell_spreadsheet_name: \"{{ secret('FINPAY_CELL_SPREADSHEET_NAME') }}\"", flow)
-        self.assertIn("legacy_spreadsheet_id: \"{{ secret('FINPAY_LEGACY_SPREADSHEET_ID') }}\"", flow)
+        self.assertNotIn("FINPAY_LEGACY_SPREADSHEET_ID", flow)
         self.assertNotIn("create_spreadsheet_if_missing", flow)
         self.assertNotIn("create_worksheets_if_missing", flow)
         self.assertNotIn("restore_missing_published_worksheets", flow)
@@ -325,7 +325,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
             task = flow.split(f"  - id: {task_id}\n", 1)[1].split("\n  - id:", 1)[0]
             for env_name in (
                 "CELL_FORMAT_SPREADSHEET_ID", "CELL_FORMAT_SPREADSHEET_NAME",
-                "CELL_FORMAT_LEGACY_SPREADSHEET_ID", "CELL_FORMAT_WRITER_EMAIL",
+                "CELL_FORMAT_WRITER_EMAIL",
                 "CELL_FORMAT_FINANCE_EMAILS", "CELL_FORMAT_WORKSHEET_IDS",
             ):
                 with self.subTest(task=task_id, env=env_name):
@@ -372,7 +372,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         self.assertIn('send_telegram: "{{ inputs.send_telegram }}"', task)
 
     def test_range_and_day_reporting_use_compose_network_and_range_expander_has_headroom(self):
-        project_network = "kestra-mmpp-local-20261020_mmpp-finance-network"
+        project_network = "mmpp-finpay-range-test-20261126_mmpp-finance-network"
         range_flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_range_v1.yml").read_text()
         day_flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_day_v1.yml").read_text()
 
@@ -386,7 +386,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         for task_id in (
             "validate_cell_sheet_targets", "preflight_cell_database",
             "preprocess_cell_cluster_day", "persist_cell_sources_and_calculations",
-            "publish_cell_four_tabs",
+            "publish_cell_four_tabs", "verify_cell_publication_outcome",
         ):
             with self.subTest(task=task_id):
                 self.assertIn(
@@ -415,6 +415,8 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         ):
             with self.subTest(task=task_id):
                 self.assertIn(retry_block, _task_block(flow, task_id))
+        verifier = _task_block(flow, "verify_cell_publication_outcome")
+        self.assertNotIn("retry:", verifier)
 
     def test_cell_range_retries_its_tasks_and_pauses_between_live_cohorts(self):
         flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_range_v1.yml").read_text()
@@ -450,7 +452,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_day_v1.yml").read_text()
         task = _task_block(flow, "acquire_cell_cluster_day")
 
-        self.assertIn("containerImage: finpay-digipos-cell-scraper:dedupe-xlsx-20261125-r1", task)
+        self.assertIn("containerImage: finpay-digipos-cell-scraper:dev-linkaja-cell-20261126", task)
         self.assertIn('"/tmp/finpay inbox:/tmp/finpay inbox"', task)
         self.assertIn('CELL_INBOX_DIR: "/tmp/finpay inbox"', task)
         self.assertIn("copy_cell_sources_to_inbox(", task)
@@ -495,17 +497,19 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         range_flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_range_v1.yml").read_text()
         day_flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_day_v1.yml").read_text()
         subflow = range_flow.split("flowId: finpay_cell_day_v1", 1)[1]
+        self.assertNotIn("legacy_spreadsheet_id", day_flow)
+        self.assertNotIn("CELL_FORMAT_LEGACY_SPREADSHEET_ID", day_flow)
         self.assertNotIn("publication_scope", range_flow)
         self.assertNotIn("publication_scope", day_flow)
         settings = {
-            "cell_spreadsheet_id": ("STRING", "CELL_FORMAT_SPREADSHEET_ID"),
-            "cell_spreadsheet_name": ("STRING", "CELL_FORMAT_SPREADSHEET_NAME"),
-            "legacy_spreadsheet_id": ("STRING", "CELL_FORMAT_LEGACY_SPREADSHEET_ID"),
-            "cell_worksheet_ids_json": ("STRING", "CELL_FORMAT_WORKSHEET_IDS"),
+            "cell_spreadsheet_id": ("STRING", "CELL_FORMAT_SPREADSHEET_ID", "inputs"),
+            "cell_spreadsheet_name": ("STRING", "CELL_FORMAT_SPREADSHEET_NAME", "vars"),
+            "cell_worksheet_ids_json": ("STRING", "CELL_FORMAT_WORKSHEET_IDS", "vars"),
+            "cell_finance_emails": ("STRING", "CELL_FORMAT_FINANCE_EMAILS", "inputs"),
         }
-        for name, (input_type, environment_name) in settings.items():
+        for name, (input_type, environment_name, source) in settings.items():
             with self.subTest(setting=name):
-                self.assertIn(f'{name}: "{{{{ vars.{name} }}}}"', subflow)
+                self.assertIn(f'{name}: "{{{{ {source}.{name} }}}}"', subflow)
                 self.assertIn(
                     f'- id: {name}\n    type: {input_type}\n    defaults: "{{{{ vars.{name} }}}}"',
                     day_flow,
@@ -526,7 +530,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         day_flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_day_v1.yml").read_text()
 
         self.assertIn(
-            'cell_reporting_network: "kestra-mmpp-local-20261020_mmpp-finance-network"',
+            'cell_reporting_network: "mmpp-finpay-range-test-20261126_mmpp-finance-network"',
             range_flow,
         )
         self.assertIn(
@@ -539,6 +543,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
             "preprocess_cell_cluster_day",
             "persist_cell_sources_and_calculations",
             "publish_cell_four_tabs",
+            "verify_cell_publication_outcome",
         ):
             with self.subTest(task=task_id):
                 self.assertIn(
@@ -550,12 +555,52 @@ class FinPayWorkflowContractTest(unittest.TestCase):
             _task_block(day_flow, "acquire_cell_cluster_day"),
         )
 
+    def test_range_destination_and_finance_editors_can_be_pinned_per_execution(self):
+        flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_range_v1.yml").read_text()
+        self.assertIn(
+            '  cell_spreadsheet_id: ""',
+            flow,
+        )
+        self.assertIn(
+            '- id: cell_spreadsheet_id\n    type: STRING\n    defaults: "{{ vars.cell_spreadsheet_id }}"',
+            flow,
+        )
+        self.assertIn(
+            '- id: cell_finance_emails\n    type: STRING\n'
+            '    defaults: "{{ vars.cell_finance_emails }}"',
+            flow,
+        )
+        self.assertNotIn("FINPAY_LEGACY_SPREADSHEET_ID", flow)
+        self.assertIn(
+            '  cell_finance_emails: "{{ secret(\'FINPAY_CELL_FINANCE_EMAILS\') }}"',
+            flow,
+        )
+        self.assertIn(
+            'CELL_FORMAT_SPREADSHEET_ID: "{{ inputs.cell_spreadsheet_id }}"',
+            _task_block(flow, "expand_cell_range"),
+        )
+        self.assertIn(
+            'CELL_FORMAT_FINANCE_EMAILS: "{{ inputs.cell_finance_emails }}"',
+            _task_block(flow, "expand_cell_range"),
+        )
+        self.assertNotIn("CELL_FORMAT_LEGACY_SPREADSHEET_ID", flow)
+        for task_id in ("process_cell_day", "publish_cell_day_block"):
+            self.assertIn(
+                'cell_spreadsheet_id: "{{ inputs.cell_spreadsheet_id }}"',
+                _task_block(flow, task_id),
+            )
+            self.assertIn(
+                'cell_finance_emails: "{{ inputs.cell_finance_emails }}"',
+                _task_block(flow, task_id),
+            )
+            self.assertNotIn("legacy_spreadsheet_id", _task_block(flow, task_id))
+
     def test_current_cell_script_tasks_use_the_container_image_runner(self):
         workflow_tasks = {
             "finpay_cell_day_v1.yml": (
                 "validate_cell_sheet_targets", "preflight_cell_database", "acquire_cell_cluster_day",
                 "preprocess_cell_cluster_day", "persist_cell_sources_and_calculations",
-                "publish_cell_four_tabs",
+                "publish_cell_four_tabs", "verify_cell_publication_outcome",
             ),
             "finpay_cell_range_v1.yml": ("expand_cell_range",),
             "finpay_cell_bulk_v1.yml": (
@@ -586,7 +631,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
 
                 task = _task_block(flow, "preflight_cell_database")
                 expected_image = (
-                    "finpay-cell-reporting:dev-cell-range-20261115"
+                    "finpay-cell-reporting:dev-mandiri-input-20261129-r9"
                     if workflow_name == "finpay_cell_day_v1.yml"
                     else "finpay-cell-reporting:2.0"
                 )
@@ -640,8 +685,38 @@ class FinPayWorkflowContractTest(unittest.TestCase):
                 task = _task_block(flow, task_id)
                 self.assertIn("import json", task)
                 self.assertIn("from finpay_pipeline.cell_publication import safe_cell_sheet_error", task)
-                self.assertIn("json.dumps(safe_cell_sheet_error(exc), sort_keys=True)", task)
                 self.assertNotIn("str(exc)", task)
+                if workflow == "finpay_cell_day_v1.yml":
+                    self.assertIn("safe_cell_sheet_error(exc, publication=True)", task)
+                    self.assertIn('"publication_status": "FAILED"', task)
+                    self.assertIn('"publication_status"] = "SUCCESS"', task)
+                else:
+                    self.assertIn("json.dumps(safe_cell_sheet_error(exc), sort_keys=True)", task)
+
+    def test_cell_publication_failure_gate_stops_without_replaying_the_writer(self):
+        flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_day_v1.yml").read_text()
+        task_ids = re.findall(r"(?m)^  - id: ([A-Za-z0-9_-]+)$", flow)
+        self.assertLess(task_ids.index("publish_cell_four_tabs"),
+                        task_ids.index("verify_cell_publication_outcome"))
+        task = _task_block(flow, "verify_cell_publication_outcome")
+        self.assertNotIn("retry:", task)
+        self.assertIn('runIf: "{{ inputs.dry_run == false and inputs.write_gsheet }}"', task)
+        self.assertIn("Cell Sheet publication stopped; inspect safe failure fields", task)
+
+    def test_cell_range_and_day_pin_new_reporter_scraper_and_test_network(self):
+        day_flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_day_v1.yml").read_text()
+        range_flow = (REPOSITORY_ROOT / "finpay_pipeline/workflows/finpay_cell_range_v1.yml").read_text()
+        reporter = "finpay-cell-reporting:dev-mandiri-input-20261129-r9"
+        for task_id in (
+            "validate_cell_sheet_targets", "preflight_cell_database", "preprocess_cell_cluster_day",
+            "persist_cell_sources_and_calculations", "publish_cell_four_tabs",
+            "verify_cell_publication_outcome", "notify_cell_result_telegram",
+        ):
+            self.assertIn(f"containerImage: {reporter}", _task_block(day_flow, task_id))
+        self.assertIn("containerImage: finpay-digipos-cell-scraper:dev-linkaja-cell-20261126",
+                      _task_block(day_flow, "acquire_cell_cluster_day"))
+        self.assertIn(f"containerImage: {reporter}", _task_block(range_flow, "expand_cell_range"))
+        self.assertIn(f"containerImage: {reporter}", _task_block(range_flow, "notify_cell_range_failure_telegram"))
 
     def test_cell_reporting_image_keeps_package_path_when_kestra_changes_workdir(self):
         dockerfile = (REPOSITORY_ROOT / "finpay_pipeline/Dockerfile.cell-reporting").read_text()

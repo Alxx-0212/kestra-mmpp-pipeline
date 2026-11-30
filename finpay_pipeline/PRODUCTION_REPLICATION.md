@@ -37,8 +37,8 @@ execute.
 3. Configure a destination name and optional pinned ID plus a cluster group for each bulk flow.
    Set `cell_spreadsheet_name` from Kestra secret `FINPAY_CELL_SPREADSHEET_NAME`
    or a private flow copy, and pin `cell_spreadsheet_id` when known. Set the
-   distinct `legacy_spreadsheet_id` and `cell_cluster_group`. The group accepts
-   one numeric cluster, a comma-separated list, or `ALL`; it may be read from
+   `cell_cluster_group`. The group accepts one numeric cluster, a comma-separated
+   list, or `ALL`; it may be read from
    `secret('FINPAY_CELL_CLUSTER_GROUP')`. With an empty ID, the unique exact-name
    workbook is reused or created; duplicate exact names fail. Give each cloned flow a unique ID and
    keep groups disjoint. The daily/range wrappers use the deployment's shared
@@ -53,10 +53,12 @@ execute.
     Keep workbook and worksheet IDs stable during a code-to-alias rename; changing
     IDs, workbook, account ownership, or editors is not a title migration. Before
      execution, read workbook metadata and take the approved backup. The target
-    preflight verifies exact IDs and titles for all four role tabs before
-    persistence, provisioning missing aliases when permitted by the target
-    configuration. A new workbook is shared only with the configured Finance editors;
-    sharing on existing workbooks is never changed. A missing pinned workbook ID
+     preflight verifies exact IDs and titles for all four role tabs before
+     persistence, provisioning missing aliases when permitted by the target
+     configuration. It also creates and protects a header-only `LinkAja` support
+     tab if absent; the separate LinkAja workflow remains the owner of fee values.
+     A new workbook is shared only with the configured Finance editors; sharing on
+     existing workbooks is never changed. A missing pinned workbook ID
     remains a hard stop, and tabs are never renamed or restored from snapshots.
     Name-only creation uses the service account's My Drive root. Pre-create and
     pin an ID when a specific folder or shared drive is required.
@@ -192,8 +194,8 @@ publication and production promotion require explicit approval.
    secret-file/service-based DB authentication, not passwords in CLI arguments.
 6. Supply Kestra secrets `DIGIPOS_PASSWORD`, `FINPAY_DB_HOST`, `FINPAY_DB_PORT`,
    `FINPAY_DB_NAME`, `FINPAY_DB_USER`, `FINPAY_DB_PASSWORD`, `GCP_SA_KEY`,
-   `FINPAY_CELL_SPREADSHEET_NAME`, `FINPAY_LEGACY_SPREADSHEET_ID`,
-    `FINPAY_CELL_WRITER_EMAIL`, and `FINPAY_CELL_FINANCE_EMAILS`. An optional
+   `FINPAY_CELL_SPREADSHEET_NAME`, `FINPAY_CELL_WRITER_EMAIL`, and
+   `FINPAY_CELL_FINANCE_EMAILS`. An optional
     `FINPAY_CELL_WORKSHEET_IDS` JSON map can pin role IDs; to use that secret, set
     the copied flow variable `cell_worksheet_ids_json` to
     `{{ secret('FINPAY_CELL_WORKSHEET_IDS') }}`. Otherwise the package resolves
@@ -577,11 +579,29 @@ Require all of the following:
 ### Protection Policy
 
 Cell Summary, Invoice, Unusual, and Reversal are formula/value presentation
-outputs. The writer maintains a managed display-only protection per tab and
-removes legacy MANDIRI input holes and temporary publisher guards. It leaves
-unmanaged protections and workbook sharing unchanged. The configured service
-account must already have the required workbook access; workbook owners retain
-their Google privileges.
+outputs. In this cell-format layout, each cluster alias tab (for example, `PKY`)
+is the detail-facing Summary view; there is no separate `Detail` role. The writer
+maintains a full-sheet managed protection per tab and opens each configured
+cell-code block's per-date `CASH:cash:MANDIRI` DEBET formula cell to the configured
+Finance editors. MANDIRI detail/total calculations and every other cell, including
+the complete Invoice, Unusual, and Reversal tabs, remain locked. A manual Sheet
+value is temporary and is replaced by the DB-derived formula when that date is
+republished; it is not persisted or used by reversal calculations. The writer
+leaves unmanaged protections and existing workbook sharing unchanged. The
+configured Finance editors and service account must already have workbook
+access; workbook owners retain their Google privileges.
+
+For the current eight-cluster roster, the base alias tabs contain 18
+cell-specific MANDIRI input cells per date; each configured cell-code block is a
+separate Finance input. Protect the entire cell-format output outside those
+per-cell MANDIRI ranges. When reconciling production protections, use a complete
+metadata-only protection readback rather than relying on range-scoped GridData.
+
+The previous-format writer remains independent. On its cluster Detail sheets,
+`FINPAY_MANDIRI_EDITOR_EMAILS` controls the per-date MANDIRI input cells, while
+`FINPAY_PROTECTION_EDITOR_EMAILS` controls other protected cells. Keep the full
+Invoice sheet protected and do not put MANDIRI-only editors in the general
+protection-editor list.
 Previous-format Summary/MANDIRI protection behavior remains separate.
 
 ## 7. Promote And Recover

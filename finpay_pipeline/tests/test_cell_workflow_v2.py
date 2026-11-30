@@ -18,13 +18,12 @@ from finpay_pipeline.cell_workflow import (
 from finpay_pipeline.tests.test_cell_workflow import synthetic_bundle
 
 
-def upgrade_configuration(path, roster, *, legacy="dummy-v1-workbook", spreadsheet="dummy-v2-workbook"):
+def upgrade_configuration(path, roster, *, spreadsheet="dummy-v2-workbook"):
     config = json.loads(path.read_text())
     config.update({
         "schema_version": 2,
         "data_classification": "SYNTHETIC_CANARY",
         "spreadsheet_id": spreadsheet,
-        "legacy_spreadsheet_id": legacy,
         "approved_v2_spreadsheet_ids": [spreadsheet],
         "writer_email": "writer@example.test",
         "finance_emails": ["finance@example.test"],
@@ -75,18 +74,13 @@ class CellWorkflowV2Tests(unittest.TestCase):
         config_hash = hashlib.sha256(config.read_bytes()).hexdigest()
         return bundle, config, runtime, config_hash, bundle_hash
 
-    def test_v2_config_pins_one_distinct_workbook_and_all_four_roles(self):
+    def test_v2_config_pins_one_approved_workbook_and_all_four_roles(self):
         with tempfile.TemporaryDirectory() as directory:
             _, config, runtime, config_hash, _ = self.make_inputs(Path(directory))
             parsed, accounts, targets = read_cell_configuration_v2(config, config_hash, config_hash)
             self.assertEqual(parsed["spreadsheet_id"], "dummy-v2-workbook")
             self.assertEqual(set(accounts), {"412110_B"})
             self.assertEqual(set(targets["412110_B"]), {"summary", "invoice", "unusual", "reversal"})
-            with self.assertRaisesRegex(ValueError, "distinct"):
-                same = upgrade_configuration(config, {"412110_B": ("412111", "412112")},
-                                             legacy="dummy-v2-workbook", spreadsheet="dummy-v2-workbook")
-                read_cell_configuration_v2(same, hashlib.sha256(same.read_bytes()).hexdigest(),
-                                           hashlib.sha256(same.read_bytes()).hexdigest())
             upgrade_configuration(config, {"412110_B": ("412111", "412112")})
             duplicate = json.loads(config.read_text())
             duplicate["worksheet_targets"]["412110_B"]["invoice"]["worksheet_id"] = 1000
@@ -115,7 +109,15 @@ class CellWorkflowV2Tests(unittest.TestCase):
             self.assertEqual(set(matrices["412110_B"]), {"summary", "invoice", "unusual", "reversal"})
             invoice = matrices["412110_B"]["invoice"]["values"]
             labels = [row[1] for row in invoice]
-            self.assertNotIn("LINKAJA EXPECTED RECHARGE OUT CLUSTER FEE", labels)
+            self.assertIn("LINKAJA EXPECTED RECHARGE OUT CLUSTER FEE", labels)
+            self.assertIn("LINKAJA DIGIPOS B2B TRANSFER IN CLUSTER FEE", labels)
+            linkaja_formula = next(
+                value for row in invoice for value in row
+                if isinstance(value, str)
+                and value.startswith("=IFERROR(SUMIF(INDEX('LinkAja'!$A:$ZZ,0,MATCH(")
+            )
+            self.assertIn('"PKY - 412110"', linkaja_formula)
+            self.assertIn('"CELL 412111"', linkaja_formula)
             self.assertNotIn("QRISDUWIT worksheet", str(matrices["412110_B"]))
             unusual = matrices["412110_B"]["unusual"]["rows"]
             reversal = matrices["412110_B"]["reversal"]["rows"]

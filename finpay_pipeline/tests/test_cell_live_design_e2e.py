@@ -22,7 +22,7 @@ class LiveDesignRunScopeTests(unittest.TestCase):
         ids = {item["worksheet_id"] for group in run.TARGETS.values() for item in group.values()}
         self.assertEqual(ids, set(range(1900174101, 1900174133)))
         self.assertEqual(config["database_target"]["schema"], "cell_design_test")
-        self.assertNotEqual(config["spreadsheet_id"], config["legacy_spreadsheet_id"])
+        self.assertNotIn("legacy_spreadsheet_id", config)
 
     def test_prepare_refuses_replacement_and_config_drift_before_execution(self):
         with tempfile.TemporaryDirectory() as directory:

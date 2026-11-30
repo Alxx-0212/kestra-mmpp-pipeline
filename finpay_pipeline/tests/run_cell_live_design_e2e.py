@@ -15,7 +15,6 @@ import zipfile
 from pathlib import Path
 
 BOOK = "1OFPQJ4UMU83tXMJDGwN0GW5Zs66AAGnxXYlVNFeWWvg"
-ORIGINAL = "1Y_ZtlE-ugE5dFschxUl4OHPHihMgbluTg3g2mid-0FY"
 WRITER_SHA256 = "2ab7954647e7cca1673131da541b0121e45d5c3226bcae5584e1b01dbce5d5b4"
 SHARING_SHA256 = "1aa68640032ac83a24e70aed6f2cb4e8bd380ddc083488e251f5f8363706c03b"
 DATABASE, SCHEMA, USER, PORT = "finpay_live_design_e2e", "cell_design_test", "finpay_live_design_test", 55433
@@ -147,7 +146,7 @@ def configuration(writer):
         item["cell_codes"] = list(item["cell_codes"])
         accounts.append(item)
     return {"schema_version": 2, "data_classification": "PRODUCTION", "dummy_data_only": False,
-        "spreadsheet_id": BOOK, "legacy_spreadsheet_id": ORIGINAL, "approved_v2_spreadsheet_ids": [BOOK],
+        "spreadsheet_id": BOOK, "approved_v2_spreadsheet_ids": [BOOK],
         "writer_email": writer, "finance_emails": [writer], "accounts": accounts,
         "worksheet_targets": TARGETS, "database_target": target, "approved_database_targets": [target]}
 

@@ -19,6 +19,17 @@ def render_cell_matrix(*args, **kwargs):
     return current_matrix(*args, **kwargs, presentation_version=2)
 
 
+def expected_mandiri_inputs(matrix):
+    debit_offset = 3 if matrix["layout_version"] == 2 else 0
+    return [
+        {"row": index + 1, "column": block["start_column"] + debit_offset,
+         "report_date": row[0], "cell_code": block["cell_code"]}
+        for index, (key, row) in enumerate(zip(matrix["row_keys"], matrix["values"]))
+        if key == "CASH:cash:MANDIRI"
+        for block in matrix["blocks"] if block.get("cell_code") is not None
+    ]
+
+
 class CellSheetDesignTests(unittest.TestCase):
     def setUp(self):
         self.report = dummy_cluster_report("412110_B", ("412111", "412112"))
@@ -82,7 +93,10 @@ class CellSheetDesignTests(unittest.TestCase):
         next_detail = next(index + 1 for index, key in enumerate(matrix["row_keys"])
                            if key.startswith("DETAIL:") and matrix["values"][index][0] == "2026-10-14")
         self.assertIn("SUMIFS", matrix["values"][next_detail - 1][saldo_col])
-        self.assertEqual(matrix["editable_inputs"], [])
+        self.assertEqual(matrix["editable_inputs"], expected_mandiri_inputs(matrix))
+        self.assertTrue(matrix["editable_inputs"])
+        self.assertTrue(all(matrix["row_keys"][item["row"] - 1] == "CASH:cash:MANDIRI"
+                            for item in matrix["editable_inputs"]))
 
     def test_latest_day_bank_default_is_pending_not_zero(self):
         matrix = current_matrix(self.report, dummy=True, presentation_version=5)
@@ -92,7 +106,56 @@ class CellSheetDesignTests(unittest.TestCase):
         self.assertIn('"PENDING NEXT DAY"', formula)
         self.assertEqual(matrix["numeric_preview"][row - 1][block["start_column"] - 1],
                          "PENDING NEXT DAY")
-        self.assertEqual(matrix["editable_inputs"], [])
+        pending_input = [item for item in matrix["editable_inputs"]
+                         if item["row"] == row and item["cell_code"] == "412111"]
+        self.assertEqual(len(pending_input), 1)
+
+    def test_only_per_cell_cash_mandiri_debet_cells_are_finance_editable(self):
+        from finpay_pipeline.cell_publication import (
+            MANAGED_PREFIX, CellSheetTarget, _protection_requests,
+        )
+
+        matrix = current_matrix(self.report, dummy=True, presentation_version=4)
+        matrix["style_contract"] = {"role": "summary"}
+        target = CellSheetTarget(
+            "spreadsheet", 17, "writer@example.test", ("finance@example.test",),
+        )
+        metadata = {"protectedRanges": [{
+            "protectedRangeId": 9,
+            "description": MANAGED_PREFIX + "COMPUTED",
+            "range": {"sheetId": 17},
+            "unprotectedRanges": [],
+        }]}
+
+        requests = _protection_requests(target, matrix, metadata, guard_id=9)
+
+        expected_ranges = [
+            {"sheetId": 17, "startRowIndex": entry["row"] - 1,
+             "endRowIndex": entry["row"], "startColumnIndex": entry["column"] - 1,
+             "endColumnIndex": entry["column"]}
+            for entry in matrix["editable_inputs"]
+        ]
+        computed = next(
+            request["updateProtectedRange"]["protectedRange"]
+            for request in requests if "updateProtectedRange" in request
+        )
+        self.assertEqual(metadata["protectedRanges"][0]["range"], {"sheetId": 17})
+        self.assertEqual(computed["description"], MANAGED_PREFIX + "COMPUTED")
+        self.assertEqual(computed["unprotectedRanges"], expected_ranges)
+        input_ranges = [
+            request["addProtectedRange"]["protectedRange"]
+            for request in requests if "addProtectedRange" in request
+        ]
+        self.assertEqual([item["range"] for item in input_ranges], expected_ranges)
+        self.assertTrue(all(item["editors"]["users"] ==
+                            ["finance@example.test", "writer@example.test"]
+                            for item in input_ranges))
+        self.assertTrue(all(
+            matrix["row_keys"][entry["row"] - 1] == "CASH:cash:MANDIRI"
+            and entry["column"] == next(block["start_column"] for block in matrix["blocks"]
+                                        if block["cell_code"] == entry["cell_code"])
+            for entry in matrix["editable_inputs"]
+        ))
 
     def test_detail_row_order_keeps_transfer_first_and_hold_once(self):
         matrix = current_matrix(self.report, dummy=True, presentation_version=5)
@@ -184,9 +247,9 @@ class CellSheetDesignTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render_cell_matrix(self.report, reset_dates={"2026-10-12"})
 
-    def test_local_workbook_has_formulas_preview_and_no_editable_inputs(self):
+    def test_local_workbook_marks_only_cash_mandiri_inputs_editable(self):
         matrix = render_cell_matrix(self.report, dummy=True)
-        self.assertEqual(matrix["editable_inputs"], [])
+        self.assertEqual(matrix["editable_inputs"], expected_mandiri_inputs(matrix))
         with TemporaryDirectory() as directory:
             path = Path(directory) / "dummy.xlsx"
             write_cell_design_workbook(path, [matrix])
@@ -197,6 +260,12 @@ class CellSheetDesignTests(unittest.TestCase):
             self.assertEqual(formulas.freeze_panes, "D2")
             self.assertEqual(formulas["F3"].data_type, "f")
             self.assertEqual(preview["F3"].value, 3000000)
+            editable = matrix["editable_inputs"][0]
+            self.assertFalse(formulas.cell(editable["row"], editable["column"]).protection.locked)
+            total_mandiri_row = next(index + 1 for index, key in enumerate(matrix["row_keys"])
+                                     if key == "MANDIRI:net:Total")
+            self.assertTrue(formulas.cell(total_mandiri_row,
+                                          self.block(matrix, "412111")["start_column"]).protection.locked)
             for merged in formulas.merged_cells.ranges:
                 self.assertFalse(merged.min_col <= 3 < merged.max_col)
                 self.assertEqual(merged.min_row, 2)
@@ -238,7 +307,7 @@ class CompactSheetDesignTests(unittest.TestCase):
             self.assertEqual(new.count(new[0]), 1)
             self.assertEqual(new[6], "")
             self.assertEqual(new[10], "")
-        self.assertEqual(compact["editable_inputs"], [])
+        self.assertEqual(compact["editable_inputs"], expected_mandiri_inputs(compact))
 
     def test_three_cell_layout_has_eighteen_columns_and_reference_palette(self):
         report = dummy_cluster_report("422040_B", ("422041", "422042", "422043"))
@@ -304,7 +373,7 @@ class CompactSheetDesignTests(unittest.TestCase):
                 self.assertEqual(before[:3], after[:3])
                 for index in range(len(codes)):
                     self.assertEqual(before[7 + index * 4:10 + index * 4], after[3 + index * 4:6 + index * 4])
-            self.assertEqual(new["editable_inputs"], [])
+            self.assertEqual(new["editable_inputs"], expected_mandiri_inputs(new))
             with TemporaryDirectory() as directory:
                 path = Path(directory) / "cell-only.xlsx"
                 write_cell_design_workbook(path, [new])

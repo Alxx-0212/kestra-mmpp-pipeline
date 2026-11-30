@@ -12,8 +12,15 @@ from ..cell_contracts import (
 )
 from ..cell_database import cell_publication_session, prepare_cell_day, validate_cluster_batch
 from ..cell_observability import cohort_counts, observed, report
+from ..cell_invoice_sheets import (
+    LINKAJA_SHEET_NAME,
+    linkaja_cell_header_merge_ranges,
+    linkaja_cell_header_values,
+    validate_linkaja_cell_headers,
+)
 from ..cell_publication import (
-    _read_with_retry, publish_cell_date_blocks,
+    _is_full_sheet_range, _read_with_retry, _spreadsheet_implicit_owner_emails,
+    publish_cell_date_blocks,
 )
 from ..cell_publication_v2 import (
     ROLES, build_cell_cluster_matrices_v2, cell_worksheet_title,
@@ -26,6 +33,14 @@ from .settings import (
     expand_cell_range, report_config, selected_clusters, sheet_configuration,
     sheet_targets, validate_reporting_date, validate_sheet_target_group,
 )
+
+_CELL_SHEET_METADATA_FIELDS = (
+    "spreadsheetId,properties(title),sheets(properties(sheetId,title,"
+    "gridProperties(rowCount,columnCount),tabColorStyle),merges,basicFilter,"
+    "protectedRanges(protectedRangeId,description,range,unprotectedRanges,warningOnly,editors)),"
+    "developerMetadata(metadataId,metadataKey,location(sheetId))"
+)
+_LINKAJA_SOURCE_PROTECTION = "FINPAY CELL LINKAJA WIDE SOURCE"
 
 MAX_PREPARED_BYTES = MAX_BUNDLE_BYTES
 
@@ -185,8 +200,6 @@ def resolve_cell_workbook(client, configuration: CellSheetConfiguration, *, veri
             raise ValueError("opened cell workbook ID differs from configured target")
         if verify_metadata:
             _verify_workbook(workbook, spreadsheet_id, configuration.spreadsheet_name)
-        if spreadsheet_id == configuration.legacy_spreadsheet_id:
-            raise ValueError("cell-format workbook must be distinct from the legacy workbook")
         return workbook, spreadsheet_id, False
 
     workbook_match = _spreadsheet_by_name(client, configuration.spreadsheet_name)
@@ -194,8 +207,6 @@ def resolve_cell_workbook(client, configuration: CellSheetConfiguration, *, veri
         raise FileNotFoundError("configured cell-format spreadsheet must already exist")
     if verify_metadata:
         _verify_workbook(workbook_match[0], workbook_match[1], configuration.spreadsheet_name)
-    if workbook_match[1] == configuration.legacy_spreadsheet_id:
-        raise ValueError("cell-format workbook must be distinct from the legacy workbook")
     return workbook_match[0], workbook_match[1], False
 
 
@@ -208,8 +219,6 @@ def ensure_cell_workbook(client, configuration: CellSheetConfiguration, *, creat
     if workbook_match:
         if verify_metadata:
             _verify_workbook(workbook_match[0], workbook_match[1], configuration.spreadsheet_name)
-        if workbook_match[1] == configuration.legacy_spreadsheet_id:
-            raise ValueError("cell-format workbook must be distinct from the legacy workbook")
         return workbook_match[0], workbook_match[1], False
     create_client = client if creation_client_factory is None else creation_client_factory()
     creation_response_unknown = False
@@ -231,24 +240,260 @@ def ensure_cell_workbook(client, configuration: CellSheetConfiguration, *, creat
         _verify_workbook(workbook, spreadsheet_id, configuration.spreadsheet_name)
     if creation_response_unknown:
         _verify_workbook_owner(workbook, configuration.writer_email)
-    if spreadsheet_id == configuration.legacy_spreadsheet_id:
-        raise ValueError("cell-format workbook must be distinct from the legacy workbook")
     return workbook, spreadsheet_id, True
 
 
+def _ensure_linkaja_source_sheet(workbook, metadata, *, create_missing, writer_email):
+    if not writer_email:
+        raise ValueError("an explicit Sheet writer is required for LinkAja protection")
+    matches = [item for item in metadata.get("sheets", [])
+               if item.get("properties", {}).get("title") == LINKAJA_SHEET_NAME]
+    if len(matches) > 1:
+        raise ValueError("multiple LinkAja worksheets have the same exact title")
+
+    created = 0
+    expected_header_rows = linkaja_cell_header_values()
+    expected_column_count = len(expected_header_rows[0])
+    if not matches:
+        if not create_missing:
+            raise FileNotFoundError("LinkAja worksheet with exact title is required")
+        mutation_error = None
+        try:
+            workbook.batch_update({"requests": [{"addSheet": {"properties": {
+                "title": LINKAJA_SHEET_NAME,
+                "gridProperties": {
+                    "rowCount": 1000,
+                    "columnCount": expected_column_count,
+                    "frozenRowCount": len(expected_header_rows),
+                },
+            }}}]})
+        except Exception as exc:
+            mutation_error = exc
+        metadata = _read_with_retry(lambda: workbook.fetch_sheet_metadata(params={
+            "fields": _CELL_SHEET_METADATA_FIELDS,
+        }))
+        matches = [item for item in metadata.get("sheets", [])
+                   if item.get("properties", {}).get("title") == LINKAJA_SHEET_NAME]
+        if len(matches) != 1:
+            if mutation_error is not None:
+                raise RuntimeError("LinkAja worksheet creation outcome is ambiguous") from None
+            raise FileNotFoundError("LinkAja worksheet creation was not confirmed")
+        created = 1
+
+    sheet_metadata = matches[0]
+    sheet_id = sheet_metadata.get("properties", {}).get("sheetId")
+    if type(sheet_id) is not int or sheet_id < 0:
+        raise ValueError("LinkAja worksheet ID is malformed")
+    worksheet = _read_with_retry(lambda: workbook.get_worksheet_by_id(sheet_id))
+    if worksheet is None:
+        raise FileNotFoundError("LinkAja worksheet ID could not be opened")
+    header_values = _read_with_retry(lambda: worksheet.get("A1:ZZ3"))
+    if any(str(value).strip() for row in header_values for value in row):
+        validate_linkaja_cell_headers(header_values)
+        metadata = _ensure_linkaja_source_protection(
+            workbook, metadata, sheet_metadata, sheet_id, writer_email,
+        )
+        return metadata, created
+    existing_values = _read_with_retry(worksheet.get_all_values)
+    if any(str(value).strip() for row in existing_values for value in row):
+        raise ValueError("LinkAja worksheet has data without the cell-format headers")
+    if not create_missing:
+        raise ValueError("LinkAja worksheet has no initialized cell-format headers")
+    if sheet_metadata.get("merges"):
+        raise ValueError("blank LinkAja worksheet has unmanaged merged ranges")
+
+    grid = sheet_metadata.get("properties", {}).get("gridProperties", {})
+    grid_updates = {}
+    if int(grid.get("columnCount", 0) or 0) < expected_column_count:
+        grid_updates["columnCount"] = expected_column_count
+    if int(grid.get("rowCount", 0) or 0) < len(expected_header_rows):
+        grid_updates["rowCount"] = len(expected_header_rows)
+    if int(grid.get("frozenRowCount", 0) or 0) < len(expected_header_rows):
+        grid_updates["frozenRowCount"] = len(expected_header_rows)
+    requests = []
+    if grid_updates:
+        requests.append({"updateSheetProperties": {
+            "properties": {"sheetId": sheet_id, "gridProperties": grid_updates},
+            "fields": ",".join(f"gridProperties.{key}" for key in grid_updates),
+        }})
+    requests.append({"updateCells": {
+        "range": {"sheetId": sheet_id, "startRowIndex": 0,
+                  "endRowIndex": len(expected_header_rows), "startColumnIndex": 0,
+                  "endColumnIndex": expected_column_count},
+        "rows": [{"values": [{"userEnteredValue": {"stringValue": value}}
+                              for value in row]} for row in expected_header_rows],
+        "fields": "userEnteredValue",
+    }})
+    requests.extend({"mergeCells": {
+        "range": {"sheetId": sheet_id, "startRowIndex": row,
+                  "endRowIndex": row + 1, "startColumnIndex": start_column,
+                  "endColumnIndex": end_column},
+        "mergeType": "MERGE_ALL",
+    }} for row, start_column, end_column in linkaja_cell_header_merge_ranges())
+    implicit_owner_emails = _spreadsheet_implicit_owner_emails(
+        workbook, metadata.get("spreadsheetId") or workbook.id,
+    )
+    requests.extend(_linkaja_source_protection_requests(
+        sheet_metadata, sheet_id, writer_email, allow_create=True,
+        implicit_owner_emails=implicit_owner_emails,
+    ))
+    mutation_error = None
+    try:
+        workbook.batch_update({"requests": requests})
+    except Exception as exc:
+        mutation_error = exc
+    initialized_values = _read_with_retry(lambda: worksheet.get("A1:ZZ3"))
+    try:
+        validate_linkaja_cell_headers(initialized_values)
+    except ValueError:
+        if mutation_error is not None:
+            raise RuntimeError("LinkAja cell-layout initialization is ambiguous") from None
+        raise ValueError("LinkAja cell-layout initialization was not confirmed") from None
+    metadata = _read_with_retry(lambda: workbook.fetch_sheet_metadata(params={
+        "fields": _CELL_SHEET_METADATA_FIELDS,
+    }))
+    verified_sheet = next((item for item in metadata.get("sheets", [])
+                           if item.get("properties", {}).get("sheetId") == sheet_id), None)
+    if verified_sheet is None:
+        raise FileNotFoundError("LinkAja worksheet disappeared during initialization")
+    if not _linkaja_source_protection_is_confirmed(
+        verified_sheet, sheet_id, writer_email, implicit_owner_emails=implicit_owner_emails,
+    ):
+        if mutation_error is not None:
+            raise RuntimeError("LinkAja worksheet protection initialization is ambiguous") from None
+        raise ValueError("LinkAja worksheet display-only protection was not confirmed")
+    return metadata, created
+
+
+def _linkaja_source_protection_requests(sheet_metadata, sheet_id, writer_email, *,
+                                        allow_create=False, implicit_owner_emails=None):
+    protections = sheet_metadata.get("protectedRanges", [])
+    managed = [item for item in protections
+               if item.get("description") == _LINKAJA_SOURCE_PROTECTION]
+    requests = []
+    for item in managed[1:]:
+        requests.append({"deleteProtectedRange": {"protectedRangeId": item["protectedRangeId"]}})
+
+    managed_id = managed[0].get("protectedRangeId") if managed else None
+    if managed and type(managed_id) is not int:
+        raise ValueError("LinkAja source protection has no stable range ID")
+    external_full_lock = False
+    for item in protections:
+        if item in managed:
+            continue
+        if (item.get("unprotectedRanges")
+                and _is_full_sheet_range(
+                    item.get("range"), sheet_id,
+                    sheet_metadata.get("properties", {}).get("gridProperties", {}),
+                )):
+            raise ValueError("unmanaged LinkAja protection exposes editable ranges")
+        if (_is_full_sheet_range(
+                item.get("range"), sheet_id,
+                sheet_metadata.get("properties", {}).get("gridProperties", {}),
+            ) and item.get("warningOnly", False) is False):
+            external_full_lock = True
+
+    if not managed and external_full_lock:
+        if allow_create:
+            raise ValueError("refusing to write LinkAja headers under an external protection")
+        return []
+    if not managed and protections:
+        raise ValueError("existing LinkAja protections are not FinPay-managed full-sheet locks")
+    if not managed and not allow_create:
+        raise ValueError("existing LinkAja worksheet must already be fully protected")
+
+    protected = {
+        "range": {"sheetId": sheet_id},
+        "description": _LINKAJA_SOURCE_PROTECTION,
+        "warningOnly": False,
+        "editors": {"users": [writer_email], "domainUsersCanEdit": False},
+        "unprotectedRanges": [],
+    }
+    if not managed:
+        requests.append({"addProtectedRange": {"protectedRange": protected}})
+    else:
+        current = managed[0]
+        editors = current.get("editors", {})
+        expected_users = {str(email).casefold() for email in
+                          (writer_email, *(implicit_owner_emails or [])) if email}
+        actual_users = {str(email).casefold() for email in editors.get("users", [])}
+        if (current.get("range") != protected["range"]
+                or current.get("warningOnly", False) is not False
+                or current.get("unprotectedRanges")
+                or actual_users != expected_users
+                or editors.get("groups")
+                or editors.get("domainUsersCanEdit", False)):
+            requests.append({"updateProtectedRange": {
+                "protectedRange": {"protectedRangeId": managed_id, **protected},
+                "fields": "range,description,warningOnly,editors,unprotectedRanges",
+            }})
+    return requests
+
+
+def _linkaja_source_protection_is_confirmed(
+    sheet_metadata, sheet_id, writer_email, *, implicit_owner_emails=None,
+):
+    managed = [item for item in sheet_metadata.get("protectedRanges", [])
+               if item.get("description") == _LINKAJA_SOURCE_PROTECTION]
+    if len(managed) != 1:
+        return False
+    item = managed[0]
+    editors = item.get("editors", {})
+    expected_users = {str(email).casefold() for email in
+                      (writer_email, *(implicit_owner_emails or [])) if email}
+    actual_users = {str(email).casefold() for email in editors.get("users", [])}
+    return (
+        _is_full_sheet_range(
+            item.get("range"), sheet_id,
+            sheet_metadata.get("properties", {}).get("gridProperties", {}),
+        )
+        and item.get("warningOnly", False) is False
+        and not item.get("unprotectedRanges")
+        and actual_users == expected_users
+        and not editors.get("groups")
+        and not editors.get("domainUsersCanEdit", False)
+    )
+
+
+def _ensure_linkaja_source_protection(workbook, metadata, sheet_metadata, sheet_id, writer_email):
+    implicit_owner_emails = _spreadsheet_implicit_owner_emails(
+        workbook, metadata.get("spreadsheetId") or workbook.id,
+    )
+    requests = _linkaja_source_protection_requests(
+        sheet_metadata, sheet_id, writer_email,
+        implicit_owner_emails=implicit_owner_emails,
+    )
+    if not requests:
+        return metadata
+    mutation_error = None
+    try:
+        workbook.batch_update({"requests": requests})
+    except Exception as exc:
+        mutation_error = exc
+    metadata = _read_with_retry(lambda: workbook.fetch_sheet_metadata(params={
+        "fields": _CELL_SHEET_METADATA_FIELDS,
+    }))
+    verified_sheet = next((item for item in metadata.get("sheets", [])
+                           if item.get("properties", {}).get("sheetId") == sheet_id), None)
+    if verified_sheet is None or not _linkaja_source_protection_is_confirmed(
+        verified_sheet, sheet_id, writer_email,
+        implicit_owner_emails=implicit_owner_emails,
+    ):
+        if mutation_error is not None:
+            raise RuntimeError("LinkAja worksheet protection update is ambiguous") from None
+        raise ValueError("LinkAja worksheet display-only protection was not confirmed")
+    return metadata
+
+
 def _ensure_cell_targets(workbook, cluster_id, configuration, *, create_missing=False,
-                         new_workbook=False):
-    """Resolve exact role tabs, optionally adding missing tabs for this account."""
+                         new_workbook=False, ensure_linkaja_sheet=True):
+    """Resolve role tabs and the shared LinkAja formula source tab."""
     spreadsheet_id = workbook.id
-    if (not spreadsheet_id or (configuration.spreadsheet_id
-            and configuration.spreadsheet_id != spreadsheet_id)
-            or spreadsheet_id == configuration.legacy_spreadsheet_id):
+    if not spreadsheet_id or (configuration.spreadsheet_id
+            and configuration.spreadsheet_id != spreadsheet_id):
         raise ValueError("opened cell workbook differs from the configured target")
     metadata = _read_with_retry(lambda: workbook.fetch_sheet_metadata(params={
-        "fields": ("spreadsheetId,properties(title),sheets(properties(sheetId,title,gridProperties(rowCount,columnCount),tabColorStyle),"
-                   "merges,basicFilter,"
-                   "protectedRanges(protectedRangeId,description,range,unprotectedRanges,warningOnly,editors)),"
-                   "developerMetadata(metadataId,metadataKey,location(sheetId))"),
+        "fields": _CELL_SHEET_METADATA_FIELDS,
     }))
     if metadata.get("spreadsheetId") != spreadsheet_id:
         raise ValueError("cell workbook metadata ID differs from configured target")
@@ -286,6 +531,14 @@ def _ensure_cell_targets(workbook, cluster_id, configuration, *, create_missing=
             )
         else:
             rename_default_role = ROLES[0]
+
+    provisioned_linkaja = 0
+    if ensure_linkaja_sheet:
+        metadata, provisioned_linkaja = _ensure_linkaja_source_sheet(
+            workbook, metadata, create_missing=create_missing,
+            writer_email=configuration.writer_email,
+        )
+        by_id, by_title = worksheet_index(metadata)
 
     for role in ROLES:
         title = cell_worksheet_title(account, role, CELL_FORMAT_NAMING_SCHEME)
@@ -337,10 +590,7 @@ def _ensure_cell_targets(workbook, cluster_id, configuration, *, create_missing=
         except Exception as exc:
             mutation_error = exc
         metadata = _read_with_retry(lambda: workbook.fetch_sheet_metadata(params={
-            "fields": ("spreadsheetId,sheets(properties(sheetId,title,gridProperties(rowCount,columnCount),tabColorStyle),"
-                       "merges,basicFilter,"
-                       "protectedRanges(protectedRangeId,description,range,unprotectedRanges,warningOnly,editors)),"
-                       "developerMetadata(metadataId,metadataKey,location(sheetId))"),
+            "fields": _CELL_SHEET_METADATA_FIELDS,
         }))
         by_id, by_title = worksheet_index(metadata)
         worksheet_ids = {}
@@ -372,8 +622,8 @@ def _ensure_cell_targets(workbook, cluster_id, configuration, *, create_missing=
     targets = sheet_targets(
         cluster_id, spreadsheet_id=spreadsheet_id,
         worksheet_ids=worksheet_ids, configuration=configuration,
-    )[2]
-    return targets, metadata, provisioned_roles
+    )[1]
+    return targets, metadata, provisioned_roles + provisioned_linkaja
 
 
 def ensure_cell_sheet_targets(clusters, credentials_info, *, sheet_client_factory=None):
@@ -426,19 +676,18 @@ def ensure_cell_sheet_targets(clusters, credentials_info, *, sheet_client_factor
         _verify_workbook_access(workbook, configuration)
     configs, targets_by_account = {}, {}
     provisioned_worksheets = 0
+    linkaja_source_checked = False
     for cluster_id in clusters:
         account, _ = account_settings(cluster_id)
         targets, _, created_roles = _ensure_cell_targets(
             workbook, cluster_id, configuration, create_missing=True,
-            new_workbook=created,
+            new_workbook=created, ensure_linkaja_sheet=not linkaja_source_checked,
         )
+        linkaja_source_checked = True
         provisioned_worksheets += created_roles
         configs[account] = report_config(cluster_id, REPORTING_START_DATE)
         targets_by_account[account] = targets
-    validate_output_targets(
-        spreadsheet_id, configuration.legacy_spreadsheet_id,
-        configs, targets_by_account,
-    )
+    validate_output_targets(spreadsheet_id, configs, targets_by_account)
     return {"spreadsheet_id": spreadsheet_id, "validated_clusters": len(clusters),
             "validated_roles": len(clusters) * len(ROLES),
             "created_workbook": created, "created_worksheets": provisioned_worksheets}

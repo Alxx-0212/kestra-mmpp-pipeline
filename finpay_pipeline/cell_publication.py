@@ -29,6 +29,7 @@ _TRANSIENT_READ_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 _READ_RETRY_DELAYS = (2, 4, 8, 16, 32)
 _MAX_READ_ATTEMPTS = len(_READ_RETRY_DELAYS) + 1
 _MAX_RETRY_AFTER_SECONDS = 60
+_FORMULA_WRITE_ROLES = frozenset({"summary", "invoice"})
 _SAFE_API_STATUSES = frozenset({
     "ABORTED", "ALREADY_EXISTS", "CANCELLED", "DATA_LOSS", "DEADLINE_EXCEEDED",
     "FAILED_PRECONDITION", "INTERNAL", "INVALID_ARGUMENT", "NOT_FOUND",
@@ -40,11 +41,17 @@ _SAFE_API_REASONS = frozenset({
     "forbidden", "insufficientPermissions", "internalError", "notFound", "quotaExceeded",
     "rateLimitExceeded", "resourceExhausted", "userRateLimitExceeded",
 })
-_SAFE_CELL_SHEET_PHASES = frozenset({"add_sheet", "add_sheet_readback"})
+_SAFE_CELL_SHEET_PHASES = frozenset({
+    "add_sheet", "add_sheet_readback", "date_block_batch_update",
+    "date_block_prepare", "date_block_grid_readback", "date_block_protection_readback",
+})
 _SAFE_CELL_SHEET_REASONS = frozenset({
     "committed_worksheet_missing", "committed_worksheet_identity_conflict",
     "committed_sheet_snapshot_mismatch", "unpublished_worksheet_not_empty",
     "unpublished_worksheet_has_unmanaged_state", "unpublished_worksheet_grid_too_large",
+    "date_block_batch_outcome_ambiguous", "date_block_readback_unavailable",
+    "date_block_readback_mismatch", "date_block_protection_mismatch",
+    "date_block_request_too_large", "date_block_protection_request_invalid",
 })
 
 
@@ -54,6 +61,26 @@ def cell_sheet_validation_error(message, safe_reason):
         raise ValueError("unknown safe cell Sheet failure reason")
     error = ValueError(message)
     error.safe_reason = safe_reason
+    return error
+
+
+def cell_sheet_publication_error(message, safe_phase, safe_reason, *, role=None,
+                                 report_date=None, write_attempted=True):
+    """Attach allowlisted, value-free diagnostics to a date-block failure."""
+    if safe_phase not in _SAFE_CELL_SHEET_PHASES or safe_reason not in _SAFE_CELL_SHEET_REASONS:
+        raise ValueError("unknown safe cell publication diagnostic")
+    if role is not None and role not in {"summary", "invoice", "unusual", "reversal"}:
+        raise ValueError("unknown cell publication role")
+    if report_date is not None:
+        report_date = business_date(report_date).isoformat()
+    error = ValueError(message)
+    error.safe_phase = safe_phase
+    error.safe_reason = safe_reason
+    error.write_attempted = bool(write_attempted)
+    if role is not None:
+        error.safe_role = role
+    if report_date is not None:
+        error.safe_report_date = report_date
     return error
 
 
@@ -94,22 +121,40 @@ def _read_with_retry(read_call):
             time.sleep(delay)
 
 
-def safe_cell_sheet_error(exc):
+def safe_cell_sheet_error(exc, *, publication=False):
     """Return bounded exception-class and allowlisted API diagnostics only."""
     summary = {"error_types": []}
     seen = set()
     current = exc
+    write_attempted = False
+    retryable_exception = False
 
     for _ in range(8):
         if not isinstance(current, BaseException) or id(current) in seen:
             break
         seen.add(id(current))
         summary["error_types"].append(type(current).__name__)
+        write_attempted = write_attempted or getattr(current, "write_attempted", False) is True
+        retryable_exception = retryable_exception or isinstance(
+            current, (RequestsTimeout, RequestsConnectionError),
+        )
 
         safe_reason = getattr(current, "safe_reason", None)
         if ("safe_reason" not in summary and isinstance(safe_reason, str)
                 and safe_reason in _SAFE_CELL_SHEET_REASONS):
             summary["safe_reason"] = safe_reason
+
+        role = getattr(current, "safe_role", None)
+        if ("role" not in summary
+                and role in {"summary", "invoice", "unusual", "reversal"}):
+            summary["role"] = role
+
+        report_date = getattr(current, "safe_report_date", None)
+        if "report_date" not in summary and isinstance(report_date, str):
+            try:
+                summary["report_date"] = business_date(report_date).isoformat()
+            except ValueError:
+                pass
 
         if "http_status" not in summary:
             response = getattr(current, "response", None)
@@ -139,6 +184,15 @@ def safe_cell_sheet_error(exc):
 
         current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
 
+    if publication:
+        summary["write_attempted"] = write_attempted
+        summary["retryable_prewrite"] = not write_attempted and (
+            summary.get("http_status") in _TRANSIENT_READ_STATUS_CODES
+            or summary.get("api_reason") in {
+                "quotaExceeded", "rateLimitExceeded", "userRateLimitExceeded",
+            }
+            or retryable_exception
+        )
     return summary
 
 
@@ -643,7 +697,7 @@ def _publish_cell_date_blocks_legacy(spreadsheet, targets, matrices, report_date
             rows = _shift_date_block_formulas(rows, source_start, data_start)
         value_requests = matrix_write_requests(
             rows, targets[role].worksheet_id, start_row=data_start,
-            rows_per_request=rows_per_request, allow_formulas=role == "summary",
+            rows_per_request=rows_per_request, allow_formulas=role in _FORMULA_WRITE_ROLES,
         ) if rows else []
         style_requests = []
         if rows and matrix.get("style_contract") and isinstance(targets[role], CellWorksheetTarget):
@@ -965,49 +1019,280 @@ def _shift_format_request_rows(request, delta):
 
 
 def _display_only_sheet_requests(target, metadata, has_publication_marker):
+    return _managed_sheet_protection_requests(
+        target, metadata, [], has_publication_marker=has_publication_marker,
+    )
+
+
+def _is_full_sheet_range(area, sheet_id, grid=None):
+    if not isinstance(area, dict) or area.get("sheetId") != sheet_id:
+        return False
+    grid = grid or {}
+    end_row = area.get("endRowIndex")
+    end_column = area.get("endColumnIndex")
+    return (
+        area.get("startRowIndex", 0) == 0
+        and area.get("startColumnIndex", 0) == 0
+        and (end_row is None or end_row >= grid.get("rowCount", end_row))
+        and (end_column is None or end_column >= grid.get("columnCount", end_column))
+    )
+
+
+def _grid_signature(area, sheet_id):
+    return (
+        area.get("sheetId", sheet_id), area.get("startRowIndex", 0), area.get("endRowIndex"),
+        area.get("startColumnIndex", 0), area.get("endColumnIndex"),
+    )
+
+
+def _grid_ranges_intersect(left, right, grid):
+    if left.get("sheetId") != right.get("sheetId"):
+        return False
+    row_count = grid.get("rowCount", 2_147_483_647)
+    column_count = grid.get("columnCount", 2_147_483_647)
+    def bounds(area, start_key, end_key, limit):
+        start = area.get(start_key, 0)
+        end = area.get(end_key)
+        return start, end if type(end) is int else limit
+
+    left_rows = bounds(left, "startRowIndex", "endRowIndex", row_count)
+    right_rows = bounds(right, "startRowIndex", "endRowIndex", row_count)
+    left_columns = bounds(left, "startColumnIndex", "endColumnIndex", column_count)
+    right_columns = bounds(right, "startColumnIndex", "endColumnIndex", column_count)
+    return (
+        left_rows[0] < right_rows[1] and right_rows[0] < left_rows[1]
+        and left_columns[0] < right_columns[1] and right_columns[0] < left_columns[1]
+    )
+
+
+def _spreadsheet_implicit_owner_emails(spreadsheet, spreadsheet_id):
+    test_owners = getattr(spreadsheet, "implicit_owner_emails", None)
+    if test_owners is not None:
+        return list(test_owners)
+    client = getattr(spreadsheet, "client", None)
+    if not spreadsheet_id or client is None:
+        raise ValueError("spreadsheet owner metadata client is unavailable")
+
+    def read_owners():
+        response = client.request(
+            "get", f"https://www.googleapis.com/drive/v3/files/{spreadsheet_id}",
+            params={"fields": "id,owners(emailAddress)", "supportsAllDrives": "true"},
+        )
+        response.raise_for_status()
+        return response.json()
+
+    data = _read_with_retry(read_owners)
+    if data.get("id") != spreadsheet_id:
+        raise ValueError("spreadsheet owner metadata identity mismatch")
+    return [item["emailAddress"] for item in data.get("owners", []) if item.get("emailAddress")]
+
+
+def _managed_sheet_protection_requests(target, metadata, editable_ranges, *,
+                                       has_publication_marker=False):
     writer = getattr(target, "writer_email", None)
     if not writer:
-        raise ValueError("an explicit Sheet writer is required for display-only tabs")
+        raise ValueError("an explicit Sheet writer is required for computed tabs")
     sheet_id = target.worksheet_id
-    managed = [item for item in metadata.get("protectedRanges", [])
-               if item.get("description", "").startswith(MANAGED_PREFIX)]
-    computed = [item for item in managed if item.get("description") == MANAGED_PREFIX + "COMPUTED"]
-    requests = []
-    for item in managed:
+    protections = metadata.get("protectedRanges", [])
+    computed = [item for item in protections
+                if item.get("description") == MANAGED_PREFIX + "COMPUTED"]
+    legacy_summary = (
+        [item for item in protections
+         if item.get("description") == "FinPay protected summary sheet"]
+        if target.role == "summary" else []
+    )
+    grid = metadata.get("properties", {}).get("gridProperties", {})
+    legacy_full = [item for item in legacy_summary
+                   if _is_full_sheet_range(item.get("range"), sheet_id, grid)]
+    if legacy_summary and len(legacy_full) != len(legacy_summary):
+        raise ValueError("legacy Summary protection is not a full-sheet range")
+
+    retained = computed[0] if computed else (legacy_full[0] if legacy_full else None)
+    retained_id = retained.get("protectedRangeId") if retained else None
+    if retained is not None and type(retained_id) is not int:
+        raise ValueError("managed protection has no stable range ID")
+
+    delete = []
+    for item in protections:
         description = item.get("description", "")
-        if description == MANAGED_PREFIX + "BANK INPUT" or description.startswith(GUARD_PREFIX):
-            requests.append({"deleteProtectedRange": {"protectedRangeId": item["protectedRangeId"]}})
+        is_input = description == MANAGED_PREFIX + "BANK INPUT"
+        is_guard = description.startswith(GUARD_PREFIX)
+        is_legacy_input = (
+            target.role == "summary"
+            and description.startswith("FinPay protected MANDIRI input row ")
+        )
+        duplicate_computed = (
+            description == MANAGED_PREFIX + "COMPUTED"
+            and item.get("protectedRangeId") != retained_id
+        )
+        duplicate_legacy = (
+            description == "FinPay protected summary sheet"
+            and item.get("protectedRangeId") != retained_id
+        )
+        if is_input or is_guard or is_legacy_input or duplicate_computed or duplicate_legacy:
+            delete.append(item)
+
+    recognized_ids = {
+        item.get("protectedRangeId") for item in protections
+        if (item.get("description") == MANAGED_PREFIX + "COMPUTED"
+            or item.get("description") == MANAGED_PREFIX + "BANK INPUT"
+            or item.get("description", "").startswith(GUARD_PREFIX)
+            or (target.role == "summary" and (
+                item.get("description") == "FinPay protected summary sheet"
+                or item.get("description", "").startswith("FinPay protected MANDIRI input row ")
+            )))
+    }
+    grid = metadata.get("properties", {}).get("gridProperties", {})
+    for item in protections:
+        if item.get("protectedRangeId") in recognized_ids:
+            continue
+        if (item.get("unprotectedRanges")
+                and _is_full_sheet_range(item.get("range"), sheet_id, grid)):
+            raise ValueError("unmanaged protection exposes additional sheet cells")
+        if any(_grid_ranges_intersect(item.get("range", {}), expected, grid)
+               for expected in editable_ranges):
+            raise ValueError("unmanaged protection overlaps a Finance input cell")
+
+    editors = {"users": [writer], "domainUsersCanEdit": False}
     protected = {
         "range": {"sheetId": sheet_id},
         "description": MANAGED_PREFIX + "COMPUTED",
         "warningOnly": False,
-        "editors": {"users": [writer]},
-        "unprotectedRanges": [],
+        "editors": editors,
+        "unprotectedRanges": list(editable_ranges),
     }
-    if computed:
-        current = computed[0]
-        if (current.get("range") != protected["range"]
-                or current.get("unprotectedRanges")
-                or current.get("warningOnly", False)
-                or current.get("editors", {}).get("users") != [writer]):
-            requests.append({"updateProtectedRange": {
-                "protectedRange": {"protectedRangeId": current["protectedRangeId"], **protected},
-                "fields": "range,description,warningOnly,editors,unprotectedRanges",
-            }})
-        requests.extend({"deleteProtectedRange": {"protectedRangeId": item["protectedRangeId"]}}
-                        for item in computed[1:])
-    else:
+    requests = [
+        {"deleteProtectedRange": {"protectedRangeId": item["protectedRangeId"]}}
+        for item in delete
+    ]
+    if retained_id is None:
         requests.append({"addProtectedRange": {"protectedRange": protected}})
+    else:
+        requests.append({"updateProtectedRange": {
+            "protectedRange": {"protectedRangeId": retained_id, **protected},
+            "fields": "range,description,warningOnly,editors,unprotectedRanges",
+        }})
+
+    finance_editors = sorted(set((writer, *getattr(target, "finance_emails", ()))))
+    for area in editable_ranges:
+        requests.append({"addProtectedRange": {"protectedRange": {
+            "range": area,
+            "description": MANAGED_PREFIX + "BANK INPUT",
+            "warningOnly": False,
+            "editors": {"users": finance_editors, "domainUsersCanEdit": False},
+        }}})
+
     if has_publication_marker:
-        requests.append({"updateSheetProperties": {
-            "properties": {"sheetId": sheet_id}, "fields": "tabColorStyle",
-        }})
-        requests.append({"updateCells": {
-            "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1,
-                      "startColumnIndex": 0, "endColumnIndex": 1},
-            "rows": [{"values": [{"note": ""}]}], "fields": "note",
-        }})
+        requests.extend([
+            {"updateSheetProperties": {
+                "properties": {"sheetId": sheet_id}, "fields": "tabColorStyle",
+            }},
+            {"updateCells": {
+                "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1,
+                          "startColumnIndex": 0, "endColumnIndex": 1},
+                "rows": [{"values": [{"note": ""}]}], "fields": "note",
+            }},
+        ])
     return requests
+
+
+def _mandiri_summary_rows(values):
+    return [index for index, row in enumerate(values)
+            if len(row) >= 3 and _sheet_report_date(row[0])
+            and str(row[1]).strip().upper() == "CASH"
+            and str(row[2]).strip().upper() == "MANDIRI"]
+
+
+def _shift_row_index(row_index, requests):
+    shifted = row_index
+    for request in requests:
+        operation, value = next(iter(request.items()))
+        if operation not in {"insertDimension", "deleteDimension"}:
+            continue
+        area = value.get("range", {})
+        if area.get("dimension") != "ROWS":
+            continue
+        start, end = area["startIndex"], area["endIndex"]
+        if operation == "insertDimension":
+            if shifted >= start:
+                shifted += end - start
+        elif start <= shifted < end:
+            return None
+        elif shifted >= end:
+            shifted -= end - start
+    return shifted
+
+
+def _planned_summary_editable_ranges(target, plan, report_date):
+    matrix = plan["matrix"]
+    if matrix.get("style_contract", {}).get("role") != "summary":
+        _validate_input_policy(matrix)
+        return []
+    _validate_input_policy(matrix)
+    selected = [item for item in matrix.get("editable_inputs", [])
+                if _sheet_report_date(item.get("report_date")) == report_date]
+    cell_codes = {block.get("cell_code") for block in matrix.get("blocks", [])
+                  if block.get("cell_code") is not None}
+    selected_by_code = {item.get("cell_code"): item for item in selected}
+    if (not cell_codes or len(selected_by_code) != len(selected)
+            or set(selected_by_code) != cell_codes):
+        raise ValueError("Summary matrix lacks one MANDIRI input per configured cell")
+    old = plan.get("old")
+    old_start, old_count = old if old else (None, 0)
+    rows = set()
+    for row_index in plan["existing_mandiri_rows"]:
+        if old and old_start <= row_index < old_start + old_count:
+            continue
+        shifted = _shift_row_index(row_index, plan["dimensions"])
+        if shifted is not None:
+            rows.add(shifted)
+
+    ranges = set()
+    for item in selected:
+        matrix_row = item["row"] - 1
+        row_offset = matrix_row - plan["source_start"]
+        if not 0 <= row_offset < plan["count"]:
+            raise ValueError("selected MANDIRI input falls outside the date block")
+        ranges.add((plan["start"] + row_offset, item["column"] - 1))
+
+    columns = {item["cell_code"]: item["column"] - 1 for item in selected}
+    for row_index in rows:
+        ranges.update((row_index, column) for column in columns.values())
+    return [
+        {"sheetId": target.worksheet_id, "startRowIndex": row, "endRowIndex": row + 1,
+         "startColumnIndex": column, "endColumnIndex": column + 1}
+        for row, column in sorted(ranges)
+    ]
+
+
+def _summary_editable_ranges_from_readback(target, matrix, rows, start_row):
+    if matrix.get("style_contract", {}).get("role") != "summary":
+        _validate_input_policy(matrix)
+        return []
+    inputs = _expected_mandiri_editable_inputs(matrix)
+    columns_by_code = {}
+    for item in inputs:
+        column = item["column"] - 1
+        columns_by_code.setdefault(item["cell_code"], set()).add(column)
+    expected_codes = {block.get("cell_code") for block in matrix.get("blocks", [])
+                      if block.get("cell_code") is not None}
+    if (set(columns_by_code) != expected_codes
+            or any(len(columns) != 1 for columns in columns_by_code.values())):
+        raise ValueError("Summary matrix lacks stable per-cell MANDIRI DEBET columns")
+    ranges = set()
+    for offset, row in enumerate(rows):
+        if (len(row) < 3 or not _sheet_report_date(row[0])
+                or str(row[1]).strip().upper() != "CASH"
+                or str(row[2]).strip().upper() != "MANDIRI"):
+            continue
+        row_index = start_row + offset
+        for columns in columns_by_code.values():
+            ranges.add((row_index, next(iter(columns))))
+    return [
+        {"sheetId": target.worksheet_id, "startRowIndex": row, "endRowIndex": row + 1,
+         "startColumnIndex": column, "endColumnIndex": column + 1}
+        for row, column in sorted(ranges)
+    ]
 
 
 def _cell_layout_requests(target, matrix, sheet_metadata, preamble_count):
@@ -1078,6 +1363,9 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
         }))
     if metadata.get("spreadsheetId") != spreadsheet_id:
         raise ValueError("opened spreadsheet ID differs from configured target")
+    implicit_owner_emails = metadata.get("implicitOwnerEmails")
+    if not implicit_owner_emails:
+        implicit_owner_emails = _spreadsheet_implicit_owner_emails(spreadsheet, spreadsheet_id)
     sheet_properties = {item.get("properties", {}).get("sheetId"): item
                         for item in metadata.get("sheets", [])}
     roles = list(targets)
@@ -1091,7 +1379,10 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
             raise ValueError(f"configured {role} worksheet ID/title mismatch")
         titles[role] = properties["title"]
 
-    column_ranges = ["'" + titles[role].replace("'", "''") + "'!A:A" for role in roles]
+    column_ranges = [
+        "'" + titles[role].replace("'", "''") + ("'!A:C" if role == "summary" else "'!A:A")
+        for role in roles
+    ]
     column_result = _read_with_retry(lambda: spreadsheet.values_batch_get(
         column_ranges, params={"valueRenderOption": "UNFORMATTED_VALUE", "majorDimension": "ROWS"},
     )).get("valueRanges", [])
@@ -1189,7 +1480,7 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
         spacer_ranges = _invoice_spacer_ranges(matrix, report_date) if role == "invoice" else []
         preamble_values = matrix_write_requests(
             preamble_rows, targets[role].worksheet_id, start_row=0,
-            rows_per_request=rows_per_request, allow_formulas=role == "summary",
+            rows_per_request=rows_per_request, allow_formulas=role in _FORMULA_WRITE_ROLES,
         ) if preamble_rows else []
         layout_before, layout_after = _cell_layout_requests(
             targets[role], matrix, sheet_properties[targets[role].worksheet_id], first_data_row,
@@ -1203,7 +1494,7 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
             ) if "setBasicFilter" not in request]
         value_requests = matrix_write_requests(
             rows, targets[role].worksheet_id, start_row=data_start,
-            rows_per_request=rows_per_request, allow_formulas=role == "summary",
+            rows_per_request=rows_per_request, allow_formulas=role in _FORMULA_WRITE_ROLES,
         ) if rows else []
         style_requests = []
         if rows and matrix.get("style_contract") and isinstance(targets[role], CellWorksheetTarget):
@@ -1237,9 +1528,14 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
             "rows": rows, "start": data_start, "count": new_count,
             "source_start": source_start, "matrix": matrix, "title": titles[role],
             "sheet_id": targets[role].worksheet_id, "grid_rows": grid_rows,
+            "old": old,
+            "existing_mandiri_rows": (
+                _mandiri_summary_rows(column_range.get("values", []))
+                if role == "summary" else []
+            ),
         }
 
-    # Read-only snapshots and manual edit holes from the older publisher are removed once.
+    # Rebuild managed protections after row mutations so their coordinates match the final layout.
     managed_requests = []
     for role in roles:
         target = targets[role]
@@ -1250,68 +1546,96 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
         managed_requests.extend({"deleteDeveloperMetadata": {"dataFilter": {
             "developerMetadataLookup": {"metadataId": item["metadataId"]},
         }}} for item in markers)
-        managed_requests.extend(_display_only_sheet_requests(target, sheet, bool(markers)))
+        plan = plans[role]
+        try:
+            plan["editable_ranges"] = (
+                _planned_summary_editable_ranges(target, plan, report_date)
+                if role == "summary" else []
+            )
+            managed_requests.extend(_managed_sheet_protection_requests(
+                target, sheet, plan["editable_ranges"], has_publication_marker=bool(markers),
+            ))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise cell_sheet_publication_error(
+                "managed protection request preparation failed",
+                "date_block_prepare", "date_block_protection_request_invalid",
+                role=role, report_date=report_date, write_attempted=False,
+            ) from exc
 
-    role_requests = {}
-    all_requests = list(managed_requests)
+    layout_requests_by_role, layout_requests, data_requests = {}, [], []
     for role in roles:
         plan = plans[role]
-        role_requests[role] = [
+        role_layout_requests = [
             *plan["dimensions"], *plan["layout_before"], *plan["preamble_values"],
             *plan["layout_after"], *plan["preamble_styles"], *plan["markers"],
-            *plan["values"], *plan["styles"],
         ]
-        all_requests.extend(role_requests[role])
+        layout_requests_by_role[role] = role_layout_requests
+        layout_requests.extend(role_layout_requests)
+        data_requests.extend([*plan["values"], *plan["styles"]])
+    all_requests = [*layout_requests, *managed_requests, *data_requests]
 
     if any(len(json.dumps({"requests": [request]}).encode("utf-8")) > MAX_REQUEST_BYTES
            for request in all_requests):
-        raise ValueError("one stateless date subrequest exceeds the configured request-size limit")
+        raise cell_sheet_publication_error(
+            "one stateless date subrequest exceeds the configured request-size limit",
+            "date_block_batch_update", "date_block_request_too_large",
+            report_date=report_date, write_attempted=False,
+        )
 
     overflow_role_batches = None
     if len(json.dumps({"requests": all_requests}).encode("utf-8")) > MAX_REQUEST_BYTES:
-        overflow_role_batches = {
-            role: _bounded_date_write_batches(
-                plans[role]["values"], plans[role]["styles"],
-                plans[role]["target_spacer_ranges"], MAX_REQUEST_BYTES,
-            )
-            for role in roles
-        }
+        try:
+            overflow_role_batches = {
+                role: _bounded_date_write_batches(
+                    plans[role]["values"], plans[role]["styles"],
+                    plans[role]["target_spacer_ranges"], MAX_REQUEST_BYTES,
+                )
+                for role in roles
+            }
+        except (TypeError, ValueError) as exc:
+            raise cell_sheet_publication_error(
+                "date-block write requests cannot be split within the configured byte bound",
+                "date_block_prepare", "date_block_request_too_large",
+                report_date=report_date, write_attempted=False,
+            ) from exc
 
     sent_batches = 0
+    write_attempted = False
 
     def send(requests):
-        nonlocal sent_batches
+        nonlocal sent_batches, write_attempted
         if not requests:
             return
         if len(json.dumps({"requests": requests}).encode("utf-8")) > MAX_REQUEST_BYTES:
-            raise ValueError("one date write batch exceeds the configured request-size limit")
-        spreadsheet.batch_update({"requests": requests})
+            raise cell_sheet_publication_error(
+                "one date write batch exceeds the configured request-size limit",
+                "date_block_batch_update", "date_block_request_too_large",
+                report_date=report_date, write_attempted=write_attempted,
+            )
+        write_attempted = True
+        try:
+            spreadsheet.batch_update({"requests": requests})
+        except Exception as exc:
+            raise cell_sheet_publication_error(
+                "date-block write outcome is ambiguous",
+                "date_block_batch_update", "date_block_batch_outcome_ambiguous",
+                report_date=report_date, write_attempted=True,
+            ) from exc
         sent_batches += 1
 
     if len(json.dumps({"requests": all_requests}).encode("utf-8")) <= MAX_REQUEST_BYTES:
         send(all_requests)
     else:
-        headers = list(managed_requests)
-        for role in roles:
-            headers.extend(plans[role]["dimensions"])
-            headers.extend(plans[role]["layout_before"])
-            headers.extend(plans[role]["preamble_values"])
-            headers.extend(plans[role]["layout_after"])
-            headers.extend(plans[role]["preamble_styles"])
-            headers.extend(plans[role]["markers"])
+        headers = list(layout_requests)
+        headers.extend(managed_requests)
         if len(json.dumps({"requests": headers}).encode("utf-8")) <= MAX_REQUEST_BYTES:
             send(headers)
         else:
+            for role in roles:
+                if layout_requests_by_role[role]:
+                    send(layout_requests_by_role[role])
             if managed_requests:
                 send(managed_requests)
-            for role in roles:
-                header = [
-                    *plans[role]["dimensions"], *plans[role]["layout_before"],
-                    *plans[role]["preamble_values"], *plans[role]["layout_after"],
-                    *plans[role]["preamble_styles"], *plans[role]["markers"],
-                ]
-                if header:
-                    send(header)
         for role in roles:
             for batch in overflow_role_batches[role]:
                 send(batch)
@@ -1335,42 +1659,89 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
             read_ranges.append(f"'{title}'!A{plan['preamble_count'] + 1}:A")
             readback_specs.append({"role": role, "kind": "absent",
                                    "start_row": plan["preamble_count"], "width": 1})
+        if role == "summary":
+            policy_start = plan["preamble_count"]
+            read_ranges.append(f"'{title}'!A{policy_start + 1}:C")
+            readback_specs.append({"role": role, "kind": "summary_policy",
+                                   "start_row": policy_start, "width": 3})
         for start, end in plan["target_spacer_ranges"]:
             read_ranges.append(f"'{title}'!A{start + 1}:{column_letter(width)}{end}")
             readback_specs.append({"role": role, "kind": "spacer", "start_row": start,
                                    "count": end - start, "width": width})
 
-    readback = _read_with_retry(lambda: spreadsheet.fetch_sheet_metadata(params={
-        "includeGridData": True,
-        "ranges": read_ranges,
-        "fields": "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveFormat(backgroundColor)))))",
-    }))
+    try:
+        readback = _read_with_retry(lambda: spreadsheet.fetch_sheet_metadata(params={
+            "includeGridData": True,
+            "ranges": read_ranges,
+            "fields": (
+                "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),"
+                "protectedRanges(protectedRangeId,description,range,unprotectedRanges,warningOnly,editors),"
+                "data(startRow,startColumn,rowData(values(userEnteredValue,effectiveFormat(backgroundColor)))))"
+            ),
+        }))
+    except Exception as exc:
+        raise cell_sheet_publication_error(
+            "date-block readback was unavailable after the write attempt",
+            "date_block_grid_readback", "date_block_readback_unavailable",
+            report_date=report_date, write_attempted=write_attempted,
+        ) from exc
     grid_blocks = {}
+    readback_sheets = {}
     for sheet in readback.get("sheets", []):
         sheet_id = sheet.get("properties", {}).get("sheetId")
+        readback_sheets[sheet_id] = sheet
         role = next((item for item in roles if plans[item]["sheet_id"] == sheet_id), None)
         if role is None:
             continue
         for block in sheet.get("data", []):
-            grid_blocks[(role, block.get("startRow", 0), block.get("startColumn", 0))] = block
+            grid_blocks.setdefault(
+                (role, block.get("startRow", 0), block.get("startColumn", 0)), []
+            ).append(block)
 
     for spec in readback_specs:
         role, kind = spec["role"], spec["kind"]
         plan = plans[role]
-        block = grid_blocks.get((role, spec["start_row"], 0), {"rowData": []})
+        block = _grid_block_for_spec(
+            grid_blocks.get((role, spec["start_row"], 0), []), spec["width"],
+        )
         grid_rows = block.get("rowData", [])
         actual_rows = [[_grid_cell_value(cell) for cell in row.get("values", [])]
                        for row in grid_rows]
-        if kind == "absent":
+        if kind == "summary_policy":
+            try:
+                plan["verified_editable_ranges"] = _summary_editable_ranges_from_readback(
+                    targets[role], plan["matrix"], actual_rows, spec["start_row"],
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise cell_sheet_publication_error(
+                    "Summary MANDIRI cells could not be derived from grid readback",
+                    "date_block_protection_readback", "date_block_protection_mismatch",
+                    role=role, report_date=report_date, write_attempted=write_attempted,
+                ) from exc
+        elif kind == "absent":
             if any(_sheet_report_date(row[0] if row else None) == report_date
                    for row in actual_rows):
-                raise ValueError(f"{role} REPORT DATE block remained after delete")
+                raise cell_sheet_publication_error(
+                    "deleted date block remained during readback",
+                    "date_block_grid_readback", "date_block_readback_mismatch",
+                    role=role, report_date=report_date, write_attempted=write_attempted,
+                )
         elif kind in ("preamble", "date"):
             expected = plan["preamble_rows"] if kind == "preamble" else plan["rows"]
-            actual = _padded(actual_rows, spec["count"], spec["width"])
-            if actual != expected:
-                description = "opening/header" if kind == "preamble" else "REPORT DATE block"
-                raise ValueError(f"{role} {description} readback differs from DB-derived output")
+            try:
+                actual = _padded(actual_rows, spec["count"], spec["width"])
+            except ValueError as exc:
+                raise cell_sheet_publication_error(
+                    "date-block readback dimensions were invalid",
+                    "date_block_grid_readback", "date_block_readback_mismatch",
+                    role=role, report_date=report_date, write_attempted=write_attempted,
+                ) from exc
+            if _normalize_formula_rows(actual) != _normalize_formula_rows(expected):
+                raise cell_sheet_publication_error(
+                    "date-block readback differs from DB-derived output",
+                    "date_block_grid_readback", "date_block_readback_mismatch",
+                    role=role, report_date=report_date, write_attempted=write_attempted,
+                )
         else:
             for row_offset in range(spec["count"]):
                 row = grid_rows[row_offset] if row_offset < len(grid_rows) else {}
@@ -1380,10 +1751,65 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
                     color = cell.get("effectiveFormat", {}).get("backgroundColor")
                     if color and any(abs(color.get(channel, 0.0) - 1.0) > 1e-6
                                      for channel in ("red", "green", "blue")):
-                        raise ValueError(
-                            f"invoice spacer background is not white at row "
-                            f"{spec['start_row'] + row_offset + 1}, column {column + 1}"
+                        raise cell_sheet_publication_error(
+                            "invoice spacer formatting differs from the white fill contract",
+                            "date_block_grid_readback", "date_block_readback_mismatch",
+                            role=role, report_date=report_date, write_attempted=write_attempted,
                         )
+
+    try:
+        protection_readback = _read_with_retry(lambda: spreadsheet.fetch_sheet_metadata(params={
+            "fields": (
+                "spreadsheetId,sheets(properties(sheetId,gridProperties(rowCount,columnCount)),"
+                "protectedRanges(protectedRangeId,description,range,unprotectedRanges,warningOnly,editors))"
+            ),
+        }))
+    except Exception as exc:
+        raise cell_sheet_publication_error(
+            "managed protection metadata was unavailable after the write attempt",
+            "date_block_protection_readback", "date_block_protection_mismatch",
+            report_date=report_date, write_attempted=write_attempted,
+        ) from exc
+    if protection_readback.get("spreadsheetId") != spreadsheet_id:
+        raise cell_sheet_publication_error(
+            "managed protection metadata belongs to a different spreadsheet",
+            "date_block_protection_readback", "date_block_protection_mismatch",
+            report_date=report_date, write_attempted=write_attempted,
+        )
+    protection_sheets = {
+        item.get("properties", {}).get("sheetId"): item
+        for item in protection_readback.get("sheets", [])
+    }
+
+    for role in roles:
+        sheet_id = plans[role]["sheet_id"]
+        grid_sheet = readback_sheets.get(sheet_id)
+        protection_sheet = protection_sheets.get(sheet_id)
+        if grid_sheet is None or protection_sheet is None:
+            error = cell_sheet_publication_error(
+                "published worksheet protection metadata was not returned",
+                "date_block_protection_readback", "date_block_protection_mismatch",
+                role=role, report_date=report_date, write_attempted=write_attempted,
+            )
+            raise error
+        # GridData range reads can omit protections outside their requested ranges.
+        sheet = {
+            **grid_sheet,
+            "properties": protection_sheet.get("properties", {}),
+            "protectedRanges": protection_sheet.get("protectedRanges", []),
+        }
+        try:
+            _verify_stateless_sheet_protections(
+                targets[role], sheet,
+                plans[role].get("verified_editable_ranges", plans[role]["editable_ranges"]),
+                implicit_owner_emails=implicit_owner_emails,
+            )
+        except ValueError as exc:
+            raise cell_sheet_publication_error(
+                "managed worksheet protection readback differs from policy",
+                "date_block_protection_readback", "date_block_protection_mismatch",
+                role=role, report_date=report_date, write_attempted=write_attempted,
+            ) from exc
     return {"report_date": report_date, "roles": roles, "http_write_batches": sent_batches}
 
 
@@ -1393,6 +1819,29 @@ def _grid_cell_value(cell):
         if key in value:
             return value[key]
     return ""
+
+
+def _grid_block_for_spec(blocks, expected_width):
+    if not blocks:
+        return {"rowData": []}
+    return min(
+        blocks,
+        key=lambda block: min(
+            (abs(len(row.get("values", [])) - expected_width)
+             for row in block.get("rowData", [])),
+            default=expected_width,
+        ),
+    )
+
+
+def _normalize_formula_rows(rows):
+    """Normalize Google Sheets quoting for the simple LinkAja sheet reference only."""
+    return [
+        [value.replace("'LinkAja'!", "LinkAja!")
+         if isinstance(value, str) and value.startswith("=") else value
+         for value in row]
+        for row in rows
+    ]
 
 
 def _padded(rows, count, width):
@@ -1426,9 +1875,32 @@ def _manual_values(old_matrix, actual):
     return result
 
 
+def _expected_mandiri_editable_inputs(matrix):
+    if matrix.get("style_contract", {}).get("role") != "summary":
+        return []
+    debit_offset = 3 if matrix.get("layout_version") == 2 else 0
+    values = matrix.get("values", [])
+    blocks = matrix.get("blocks", [])
+    return [
+        {
+            "row": row_index + 1,
+            "column": block["start_column"] + debit_offset,
+            "report_date": row[0],
+            "cell_code": block["cell_code"],
+        }
+        for row_index, (row_key, row) in enumerate(zip(matrix.get("row_keys", []), values))
+        if row_key == "CASH:cash:MANDIRI"
+        for block in blocks
+        if block.get("cell_code") is not None
+    ]
+
+
 def _validate_input_policy(matrix):
-    if matrix.get("editable_inputs"):
-        raise ValueError("cell visualization matrices cannot contain editable Sheet inputs")
+    """Permit only the per-cell Cash MANDIRI formula inputs in Summary matrices."""
+    expected = _expected_mandiri_editable_inputs(matrix)
+    actual = matrix.get("editable_inputs", [])
+    if actual != expected:
+        raise ValueError("only per-cell CASH MANDIRI debit cells may be editable")
 
 
 def _protection_requests(target, matrix, metadata, guard_id):
@@ -1634,6 +2106,60 @@ def _editors_match(editors, users, implicit_owners=()):
     actual, expected, owners = set(editors.get("users", [])), set(users), set(implicit_owners)
     return (actual <= expected | owners and expected - owners <= actual
             and not editors.get("groups") and not editors.get("domainUsersCanEdit", False))
+
+
+def _verify_stateless_sheet_protections(target, metadata, expected_ranges, *,
+                                        implicit_owner_emails=()):
+    protections = metadata.get("protectedRanges", [])
+    computed = [item for item in protections
+                if item.get("description") == MANAGED_PREFIX + "COMPUTED"]
+    inputs = [item for item in protections
+              if item.get("description") == MANAGED_PREFIX + "BANK INPUT"]
+    sheet_id = target.worksheet_id
+    if len(computed) != 1:
+        raise ValueError("computed protection count differs from policy")
+    expected = {_grid_signature(area, sheet_id) for area in expected_ranges}
+    principal = computed[0]
+    owners = list(implicit_owner_emails or metadata.get("implicitOwnerEmails", []))
+    grid = metadata.get("properties", {}).get("gridProperties", {})
+    if not _is_full_sheet_range(principal.get("range"), sheet_id, grid):
+        raise ValueError("computed protection does not cover the sheet")
+    if principal.get("warningOnly", False) is not False:
+        raise ValueError("computed protection is warning-only")
+    if not _editors_match(
+        principal.get("editors", {}), [target.writer_email], owners,
+    ):
+        raise ValueError("computed protection editor set differs from policy")
+    actual = {_grid_signature(area, sheet_id)
+              for area in principal.get("unprotectedRanges", [])}
+    if actual != expected:
+        raise ValueError("computed protection holes differ from policy")
+
+    input_signatures = [_grid_signature(item.get("range", {}), sheet_id) for item in inputs]
+    if len(inputs) != len(expected) or set(input_signatures) != expected:
+        raise ValueError("per-cell input protection ranges differ from policy")
+    editors = [target.writer_email, *target.finance_emails]
+    for item in inputs:
+        if (item.get("unprotectedRanges") or item.get("warningOnly", False) is not False
+                or not _editors_match(item.get("editors", {}), editors,
+                                      owners)):
+            raise ValueError("per-cell Finance editor protection differs from policy")
+
+    managed_ids = {
+        item.get("protectedRangeId") for item in [*computed, *inputs]
+    }
+    for item in protections:
+        description = item.get("description", "")
+        if (description.startswith(GUARD_PREFIX)
+                or (target.role == "summary" and (
+                    description == "FinPay protected summary sheet"
+                    or description.startswith("FinPay protected MANDIRI input row ")
+                ))):
+            raise ValueError("legacy publisher protection remains on the cell-format sheet")
+        if (item.get("protectedRangeId") not in managed_ids
+                and item.get("unprotectedRanges")
+                and _is_full_sheet_range(item.get("range"), sheet_id, grid)):
+            raise ValueError("unmanaged protection exposes additional sheet cells")
 
 
 def publish_cell_cluster(store, target, approved_targets, adapter, batch, config,

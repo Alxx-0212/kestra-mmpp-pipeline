@@ -602,7 +602,6 @@ class CellBulkPipelineTests(unittest.TestCase):
         worksheet_ids[accounts[1]][ROLES[0]] = worksheet_ids[accounts[0]][ROLES[0]]
         environment = {
             "CELL_FORMAT_SPREADSHEET_ID": "cell-workbook",
-            "CELL_FORMAT_LEGACY_SPREADSHEET_ID": "legacy-workbook",
             "CELL_FORMAT_WRITER_EMAIL": "writer@example.test",
             "CELL_FORMAT_FINANCE_EMAILS": "finance@example.test",
             "CELL_FORMAT_WORKSHEET_IDS": json.dumps(worksheet_ids),

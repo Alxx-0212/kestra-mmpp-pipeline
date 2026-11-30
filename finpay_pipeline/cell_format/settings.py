@@ -24,8 +24,6 @@ MAX_CELL_RUNS = 100_000
 # Leave these empty rather than reusing synthetic or previous-format targets.
 CELL_FORMAT_SPREADSHEET_ID = ""
 CELL_FORMAT_SPREADSHEET_NAME = ""
-LEGACY_SPREADSHEET_ID = ""
-CELL_FORMAT_LEGACY_SPREADSHEET_ID = ""
 CELL_FORMAT_WRITER_EMAIL = ""
 CELL_FORMAT_FINANCE_EMAILS: tuple[str, ...] = ()
 CELL_FORMAT_WORKSHEET_IDS: dict[str, dict[str, int]] = {}
@@ -38,7 +36,6 @@ CELL_FORMAT_NAMING_SCHEME = "cluster_alias"
 class CellSheetConfiguration:
     spreadsheet_id: str | None
     spreadsheet_name: str | None
-    legacy_spreadsheet_id: str
     writer_email: str
     finance_emails: tuple[str, ...]
     worksheet_ids: dict[str, dict[str, int]] | None
@@ -124,11 +121,6 @@ def sheet_configuration(environment=None) -> CellSheetConfiguration:
     if not spreadsheet_id and not spreadsheet_name:
         raise ValueError("CELL_FORMAT_SPREADSHEET_ID or CELL_FORMAT_SPREADSHEET_NAME is required")
 
-    legacy_fallback = CELL_FORMAT_LEGACY_SPREADSHEET_ID or LEGACY_SPREADSHEET_ID
-    legacy_value = _setting(environment, "CELL_FORMAT_LEGACY_SPREADSHEET_ID", legacy_fallback)
-    legacy_id = _required_text(legacy_value, "CELL_FORMAT_LEGACY_SPREADSHEET_ID")
-    if spreadsheet_id and spreadsheet_id == legacy_id:
-        raise ValueError("cell-format workbook must be distinct from the legacy workbook")
     writer_email = _required_text(
         _setting(environment, "CELL_FORMAT_WRITER_EMAIL", CELL_FORMAT_WRITER_EMAIL),
         "CELL_FORMAT_WRITER_EMAIL",
@@ -142,7 +134,7 @@ def sheet_configuration(environment=None) -> CellSheetConfiguration:
         _setting(environment, "CELL_FORMAT_WORKSHEET_IDS", CELL_FORMAT_WORKSHEET_IDS),
     )
     return CellSheetConfiguration(
-        spreadsheet_id or None, spreadsheet_name or None, legacy_id, writer_email,
+        spreadsheet_id or None, spreadsheet_name or None, writer_email,
         finance_emails, worksheet_ids,
     )
 
@@ -242,17 +234,14 @@ def validate_sheet_target_group(cluster_ids, configuration=None, environment=Non
             if role_ids is None:
                 raise ValueError("CELL_FORMAT_WORKSHEET_IDS is missing a selected account")
             if configuration.spreadsheet_id:
-                targets[account] = sheet_targets(cluster, configuration=configuration)[2]
+                targets[account] = sheet_targets(cluster, configuration=configuration)[1]
     if targets and configuration.spreadsheet_id:
-        validate_output_targets(
-            configuration.spreadsheet_id, configuration.legacy_spreadsheet_id,
-            accounts, targets,
-        )
+        validate_output_targets(configuration.spreadsheet_id, accounts, targets)
     return configuration
 
 
 def sheet_targets(cluster_id: str, worksheet_ids=None, configuration=None, *,
-                  spreadsheet_id=None, environment=None) -> tuple[str, str, dict[str, CellWorksheetTarget]]:
+                  spreadsheet_id=None, environment=None) -> tuple[str, dict[str, CellWorksheetTarget]]:
     configuration = configuration or sheet_configuration(environment)
     account, _ = account_settings(cluster_id)
     workbook_id = spreadsheet_id or configuration.spreadsheet_id
@@ -261,8 +250,6 @@ def sheet_targets(cluster_id: str, worksheet_ids=None, configuration=None, *,
         roles = (configuration.worksheet_ids or {}).get(account)
     if not workbook_id:
         raise ValueError("resolved cell-format spreadsheet ID is required for worksheet targets")
-    if workbook_id == configuration.legacy_spreadsheet_id:
-        raise ValueError("cell-format workbook must be distinct from the legacy workbook")
     if not isinstance(roles, Mapping) or set(roles) != set(ROLES):
         raise ValueError("four resolved worksheet IDs are required for each selected cluster")
     if any(type(value) is not int or not 0 <= value <= 2_147_483_647 for value in roles.values()):
@@ -277,4 +264,4 @@ def sheet_targets(cluster_id: str, worksheet_ids=None, configuration=None, *,
         )
         for role in ROLES
     }
-    return workbook_id, configuration.legacy_spreadsheet_id, targets
+    return workbook_id, targets

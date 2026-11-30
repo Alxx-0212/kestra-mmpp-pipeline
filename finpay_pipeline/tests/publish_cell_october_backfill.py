@@ -204,7 +204,7 @@ def validate_scope(runtime, acquired, configuration_sha256):
         raise ValueError("publisher config differs from the acquired prepare-time pin")
     target = {"host": "127.0.0.1", "port": run.PORT, "database": run.DATABASE,
               "schema": run.SCHEMA, "user": run.USER}
-    if (runtime.get("spreadsheet_id") != run.BOOK or runtime.get("legacy_spreadsheet_id") != run.OLD_BOOK
+    if (runtime.get("spreadsheet_id") != run.BOOK
         or runtime.get("approved_v2_spreadsheet_ids") != [run.BOOK]
         or runtime.get("worksheet_targets") != run.TARGETS or runtime.get("worksheet_naming") != "cluster_alias"
         or runtime.get("database_target") != target or runtime.get("approved_database_targets") != [target]

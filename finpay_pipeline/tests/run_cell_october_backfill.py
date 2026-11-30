@@ -16,7 +16,6 @@ from pathlib import Path
 
 BOOK = "1PbHtxmdr558BEnb9UT047WIMpBMnPgGkC3J9TGHG6Cg"
 BOOK_NAME = "Salinan dari Salinan dari Monitoring Finpay & LinkAja"
-OLD_BOOK = "1OFPQJ4UMU83tXMJDGwN0GW5Zs66AAGnxXYlVNFeWWvg"
 DATABASE, SCHEMA, USER, PORT = "finpay_live_design_e2e", "cell_october_2026", "finpay_live_design_test", 55433
 WRITER_SHA = "2ab7954647e7cca1673131da541b0121e45d5c3226bcae5584e1b01dbce5d5b4"
 DATES = tuple((date(2026, 10, 1) + timedelta(days=index)).isoformat() for index in range(17))
@@ -115,7 +114,7 @@ def prepare(root, credential, cache):
                 raise ValueError("alias title contract changed")
     target = {"host": "127.0.0.1", "port": PORT, "database": DATABASE, "schema": SCHEMA, "user": USER}
     runtime = {"schema_version": 2, "data_classification": "PRODUCTION", "dummy_data_only": False,
-        "spreadsheet_id": BOOK, "approved_v2_spreadsheet_ids": [BOOK], "legacy_spreadsheet_id": OLD_BOOK,
+        "spreadsheet_id": BOOK, "approved_v2_spreadsheet_ids": [BOOK],
         "worksheet_naming": "cluster_alias", "writer_email": writer, "finance_emails": [writer],
         "accounts": accounts, "worksheet_targets": TARGETS, "database_target": target,
         "approved_database_targets": [target]}

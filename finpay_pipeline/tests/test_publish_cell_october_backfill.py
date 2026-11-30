@@ -32,7 +32,7 @@ class OctoberPublisherReceiptTests(unittest.TestCase):
     def test_prepared_receipt_and_fixed_scope_cannot_be_rebound(self):
         import copy
         target = {"host": "127.0.0.1", "port": run.PORT, "database": run.DATABASE, "schema": run.SCHEMA, "user": run.USER}
-        runtime = {"spreadsheet_id": run.BOOK, "legacy_spreadsheet_id": run.OLD_BOOK,
+        runtime = {"spreadsheet_id": run.BOOK,
             "approved_v2_spreadsheet_ids": [run.BOOK], "worksheet_targets": run.TARGETS,
             "worksheet_naming": "cluster_alias", "database_target": target, "approved_database_targets": [target],
             "data_classification": "PRODUCTION", "dummy_data_only": False, "writer_email": "writer@example.test",

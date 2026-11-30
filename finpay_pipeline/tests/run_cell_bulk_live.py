@@ -348,7 +348,6 @@ def render_flow():
         "  cell_cluster_group: \"ALL\"\n"
         f"  cell_spreadsheet_id: {json.dumps(WORKBOOK)}\n"
         f"  cell_spreadsheet_name: {json.dumps(TITLE)}\n"
-        f"  legacy_spreadsheet_id: {json.dumps(ops.LEGACY_WORKBOOK_ID)}\n"
         f"  cell_worksheet_ids_json: {json.dumps(json.dumps(profile['targets'], separators=(',', ':')))}\n"
     )
     text, variable_count = re.subn(r"(?m)^variables:\n(?:^  [^\n]*\n)+", variables, text, count=1)
@@ -367,7 +366,6 @@ def render_flow():
     prefix = ["from finpay_pipeline.cell_format import settings as _settings",
               "_settings.CELL_FORMAT_NAMING_SCHEME = 'cluster_alias'",
               f"_settings.CELL_FORMAT_SPREADSHEET_ID = {WORKBOOK!r}",
-              f"_settings.CELL_FORMAT_LEGACY_SPREADSHEET_ID = {ops.LEGACY_WORKBOOK_ID!r}",
               f"_settings.CELL_FORMAT_WRITER_EMAIL = {profile['writer_email']!r}",
               f"_settings.CELL_FORMAT_FINANCE_EMAILS = {profile['finance_emails']!r}",
               f"_settings.CELL_FORMAT_WORKSHEET_IDS = {profile['targets']!r}"]
@@ -1098,7 +1096,6 @@ def render_remaining_flow():
         "from finpay_pipeline.cell_format import settings as _settings",
         "_settings.CELL_FORMAT_NAMING_SCHEME = 'cluster_alias'",
         f"_settings.CELL_FORMAT_SPREADSHEET_ID = {WORKBOOK!r}",
-        f"_settings.LEGACY_SPREADSHEET_ID = {ops.LEGACY_WORKBOOK_ID!r}",
         f"_settings.CELL_FORMAT_WRITER_EMAIL = {profile['writer_email']!r}",
         f"_settings.CELL_FORMAT_FINANCE_EMAILS = {profile['finance_emails']!r}",
         f"_settings.CELL_FORMAT_WORKSHEET_IDS = {profile['targets']!r}",

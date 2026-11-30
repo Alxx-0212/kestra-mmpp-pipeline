@@ -7,11 +7,11 @@ concurrency:
 
 variables:
   cell_cluster_group: "ALL"
-  cell_reporting_network: "kestra-mmpp-local-20261020_mmpp-finance-network"
+  cell_reporting_network: "mmpp-finpay-range-test-20261126_mmpp-finance-network"
   cell_spreadsheet_id: ""
   cell_spreadsheet_name: "{{ secret('FINPAY_CELL_SPREADSHEET_NAME') }}"
-  legacy_spreadsheet_id: "{{ secret('FINPAY_LEGACY_SPREADSHEET_ID') }}"
   cell_worksheet_ids_json: ""
+  cell_finance_emails: "{{ secret('FINPAY_CELL_FINANCE_EMAILS') }}"
 
 inputs:
   - id: start_date
@@ -20,6 +20,13 @@ inputs:
   - id: end_date
     type: STRING
     required: true
+  - id: cell_spreadsheet_id
+    type: STRING
+    defaults: "{{ vars.cell_spreadsheet_id }}"
+  - id: cell_finance_emails
+    type: STRING
+    defaults: "{{ vars.cell_finance_emails }}"
+    description: "Finance editors expected to already have access to the target workbook."
   - id: cluster_id
     type: STRING
     defaults: "{{ vars.cell_cluster_group }}"
@@ -38,7 +45,7 @@ tasks:
   - id: expand_cell_range
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-cell-reporting:dev-cell-range-20261115
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: "{{ vars.cell_reporting_network }}"
@@ -54,11 +61,10 @@ tasks:
       CLUSTER_ID: "{{ inputs.cluster_id }}"
       WRITE_GSHEET: "{{ inputs.write_gsheet }}"
       DRY_RUN: "{{ inputs.dry_run }}"
-      CELL_FORMAT_SPREADSHEET_ID: "{{ vars.cell_spreadsheet_id }}"
+      CELL_FORMAT_SPREADSHEET_ID: "{{ inputs.cell_spreadsheet_id }}"
       CELL_FORMAT_SPREADSHEET_NAME: "{{ vars.cell_spreadsheet_name }}"
-      CELL_FORMAT_LEGACY_SPREADSHEET_ID: "{{ vars.legacy_spreadsheet_id }}"
       CELL_FORMAT_WRITER_EMAIL: "{{ secret('FINPAY_CELL_WRITER_EMAIL') }}"
-      CELL_FORMAT_FINANCE_EMAILS: "{{ secret('FINPAY_CELL_FINANCE_EMAILS') }}"
+      CELL_FORMAT_FINANCE_EMAILS: "{{ inputs.cell_finance_emails }}"
       CELL_FORMAT_WORKSHEET_IDS: "{{ vars.cell_worksheet_ids_json }}"
       GCP_SA_KEY: "{{ secret('GCP_SA_KEY') }}"
     script: |
@@ -113,10 +119,10 @@ tasks:
           write_gsheet: false
           publish_only: false
           send_telegram: false
-          cell_spreadsheet_id: "{{ vars.cell_spreadsheet_id }}"
+          cell_spreadsheet_id: "{{ inputs.cell_spreadsheet_id }}"
           cell_spreadsheet_name: "{{ vars.cell_spreadsheet_name }}"
-          legacy_spreadsheet_id: "{{ vars.legacy_spreadsheet_id }}"
           cell_worksheet_ids_json: "{{ vars.cell_worksheet_ids_json }}"
+          cell_finance_emails: "{{ inputs.cell_finance_emails }}"
           cell_reporting_network: "{{ vars.cell_reporting_network }}"
       - id: log_cell_cohort_completed
         type: io.kestra.plugin.core.log.Log
@@ -154,10 +160,10 @@ tasks:
           write_gsheet: true
           publish_only: true
           send_telegram: "{{ inputs.send_telegram }}"
-          cell_spreadsheet_id: "{{ vars.cell_spreadsheet_id }}"
+          cell_spreadsheet_id: "{{ inputs.cell_spreadsheet_id }}"
           cell_spreadsheet_name: "{{ vars.cell_spreadsheet_name }}"
-          legacy_spreadsheet_id: "{{ vars.legacy_spreadsheet_id }}"
           cell_worksheet_ids_json: "{{ vars.cell_worksheet_ids_json }}"
+          cell_finance_emails: "{{ inputs.cell_finance_emails }}"
           cell_reporting_network: "{{ vars.cell_reporting_network }}"
       - id: log_cell_publish_completed
         type: io.kestra.plugin.core.log.Log
@@ -180,7 +186,7 @@ afterExecution:
   - id: notify_cell_range_failure_telegram
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-cell-reporting:dev-cell-range-20261115
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: "{{ vars.cell_reporting_network }}"

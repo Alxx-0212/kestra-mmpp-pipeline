@@ -1,14 +1,35 @@
-"""FinPay-only per-cell invoice panels; LinkAja remains a separate workflow."""
+"""Per-cell invoice panels with formula-backed LinkAja fee rows."""
 from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime
 
 from .cell_calculation import MAX_EXACT_RUPIAH, CellReportConfig
-from .cell_contracts import CellIdentity, business_date, fingerprint
+from .cell_contracts import OBSERVED_CELL_ROSTER, CellIdentity, business_date, fingerprint
 
 PANEL_HEADERS = ("REPORT DATE", "INVOICE REPORT", "DEBET", "KREDIT")
 SALES_FEE_LABEL = "BIAYA FEE BAR A ST (HOLD)"
+LINKAJA_SHEET_NAME = "LinkAja"
+LINKAJA_CLUSTER_ORDER = (
+    "422040", "422140", "422220", "422100",
+    "422090", "422010", "422180", "412110",
+)
+LINKAJA_CLUSTER_DISPLAY_NAMES = {
+    "422040": "BOLMONG",
+    "422140": "KOTAMOBAGU",
+    "422220": "TNT",
+    "422100": "TDR",
+    "422090": "MRT",
+    "422010": "BGI",
+    "422180": "MRW",
+    "412110": "PKY",
+}
+LINKAJA_CELL_HEADER_ROW_COUNT = 3
+LINKAJA_REPORT_DATE_HEADER = "REPORT DATE"
+LINKAJA_EXPECTED_FEE_HEADER = "EXPECTED RECHARGE OUT CLUSTER FEE"
+LINKAJA_IN_CLUSTER_FEE_HEADER = "DIGIPOS B2B TRANSFER IN CLUSTER FEE"
+LINKAJA_EXPECTED_FEE_LABEL = "LINKAJA EXPECTED RECHARGE OUT CLUSTER FEE"
+LINKAJA_IN_CLUSTER_FEE_LABEL = "LINKAJA DIGIPOS B2B TRANSFER IN CLUSTER FEE"
 INVOICE_COLORS = {
     name: {channel: int(value[index:index + 2], 16) / 255
            for channel, index in (("red", 0), ("green", 2), ("blue", 4))}
@@ -120,8 +141,85 @@ def _summary_measures(calculation: dict) -> dict[str, dict]:
     return measures
 
 
-def _records_for_day(cells):
-    """Make one shared per-day template; cell SLSHOLD is permanent."""
+def linkaja_cell_header_values():
+    cells_by_cluster = {}
+    column_count = 0
+    for cluster_id in LINKAJA_CLUSTER_ORDER:
+        account = f"{cluster_id}_B"
+        cell_codes = OBSERVED_CELL_ROSTER.get(account)
+        if not cell_codes:
+            raise ValueError("LinkAja cell layout is missing a configured FinPay cell roster")
+        cells_by_cluster[cluster_id] = tuple(sorted(cell_codes, key=int))
+        column_count += 1 + len(cell_codes) * 2
+
+    values = [[""] * column_count for _ in range(LINKAJA_CELL_HEADER_ROW_COUNT)]
+    column = 0
+    for cluster_id in LINKAJA_CLUSTER_ORDER:
+        cluster_name = LINKAJA_CLUSTER_DISPLAY_NAMES[cluster_id]
+        values[0][column] = f"{cluster_name} - {cluster_id}"
+        values[2][column] = LINKAJA_REPORT_DATE_HEADER
+        column += 1
+        for cell_code in cells_by_cluster[cluster_id]:
+            values[1][column] = f"CELL {cell_code}"
+            values[2][column] = LINKAJA_EXPECTED_FEE_HEADER
+            values[2][column + 1] = LINKAJA_IN_CLUSTER_FEE_HEADER
+            column += 2
+    return values
+
+
+def linkaja_cell_header_merge_ranges():
+    merges = []
+    column = 0
+    for cluster_id in LINKAJA_CLUSTER_ORDER:
+        cell_codes = OBSERVED_CELL_ROSTER[f"{cluster_id}_B"]
+        block_end = column + 1 + len(cell_codes) * 2
+        merges.append((0, column, block_end))
+        cell_column = column + 1
+        for _ in cell_codes:
+            merges.append((1, cell_column, cell_column + 2))
+            cell_column += 2
+        column = block_end
+    return merges
+
+
+def validate_linkaja_cell_headers(values):
+    if not isinstance(values, list) or len(values) < LINKAJA_CELL_HEADER_ROW_COUNT:
+        raise ValueError("LinkAja worksheet does not contain the three-row cell header")
+    expected_rows = linkaja_cell_header_values()
+    expected_width = len(expected_rows[0])
+    for row_index, expected in enumerate(expected_rows):
+        actual = [str(value or "").strip().upper()
+                  for value in values[row_index][:expected_width]]
+        actual.extend([""] * (expected_width - len(actual)))
+        if actual != expected:
+            raise ValueError("LinkAja worksheet does not match the current cell-format headers")
+    return True
+
+
+def _linkaja_fee_formula(report_date, cluster_id, cell_code, metric_offset):
+    if metric_offset not in (0, 1):
+        raise ValueError("unsupported LinkAja fee source column")
+    cluster_name = LINKAJA_CLUSTER_DISPLAY_NAMES.get(cluster_id)
+    if cluster_name is None or cell_code not in OBSERVED_CELL_ROSTER.get(f"{cluster_id}_B", ()):
+        raise ValueError("invoice LinkAja formula has an unknown cluster/cell identity")
+    day = business_date(report_date)
+    date_criterion = f'TEXT(DATE({day.year},{day.month},{day.day}),"dd/mm/yyyy")'
+    date_column = (
+        "INDEX('LinkAja'!$A:$ZZ,0,"
+        f'MATCH("{cluster_name} - {cluster_id}",\'LinkAja\'!$1:$1,0))'
+    )
+    cell_column = (
+        "INDEX('LinkAja'!$A:$ZZ,0,"
+        f'MATCH("CELL {cell_code}",\'LinkAja\'!$2:$2,0)'
+        f"{'+1' if metric_offset else ''})"
+    )
+    return (
+        f"=IFERROR(SUMIF({date_column},{date_criterion},{cell_column}),0)"
+    )
+
+
+def _records_for_day(cells, report_date, cluster_id):
+    """Make one shared per-day template; LinkAja formulas are per cell."""
     codes = sorted(cells)
     measures = {code: _summary_measures(cells[code]) for code in codes}
     qrises = {code: _qris_groups(cells[code].get("qris", [])) for code in codes}
@@ -157,6 +255,14 @@ def _records_for_day(cells):
                          for code in codes}
             add(section, "Expected Biaya Pembelian Recharge Out Cluster FEE",
                 {code: (0, _amount(count * 200)) for code, count in purchases.items()})
+            add(section, LINKAJA_EXPECTED_FEE_LABEL, {
+                code: ("", _linkaja_fee_formula(report_date, cluster_id, code, 0))
+                for code in codes
+            })
+            add(section, LINKAJA_IN_CLUSTER_FEE_LABEL, {
+                code: ("", _linkaja_fee_formula(report_date, cluster_id, code, 1))
+                for code in codes
+            })
             if qris_labels:
                 add(section, "QRISDUWIT", {code: ("", "") for code in codes})
                 for label in qris_labels:
@@ -204,7 +310,9 @@ def build_cell_invoice_matrix(config: CellReportConfig, cell_days: list[dict], *
         day = business_date(date_string)
         per_code = {code: facts[(date_string, code)] for code in codes}
         start_row = len(matrix) + 1
-        for section, label, values in _records_for_day(per_code):
+        for section, label, values in _records_for_day(
+            per_code, date_string, config.account[:-2],
+        ):
             if label == "QRISDUWIT":
                 qris_subtitle_rows.append(len(matrix) + 1)
             elif label.startswith("QRISDUWIT - "):
@@ -238,7 +346,7 @@ def build_cell_invoice_matrix(config: CellReportConfig, cell_days: list[dict], *
         "dates": sorted({day for day, _ in facts}),
         "date_ranges": date_ranges, "section_ranges": section_ranges,
         "qris_subtitle_rows": qris_subtitle_rows, "qris_child_rows": qris_child_rows,
-        "scope_note": "FinPay-only invoice; LinkAja fees and separate LinkAja workflow are excluded.",
+        "scope_note": "LinkAja fees are static values in the separate cell-layout workflow; invoice values resolve the matching cell columns by header.",
         "fingerprint": fingerprint(matrix),
     }
 

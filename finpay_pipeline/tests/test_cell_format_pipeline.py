@@ -586,8 +586,7 @@ class CellFormatPipelineTests(unittest.TestCase):
                 )
             database.assert_not_called()
             sheet_client.assert_not_called()
-            with patch.object(settings, "CELL_FORMAT_SPREADSHEET_ID", ""), \
-                    patch.object(settings, "LEGACY_SPREADSHEET_ID", ""):
+            with patch.object(settings, "CELL_FORMAT_SPREADSHEET_ID", ""):
                 with self.assertRaisesRegex(ValueError, "CELL_FORMAT_SPREADSHEET_ID or CELL_FORMAT_SPREADSHEET_NAME"):
                     validate_sheet_range(CELL_START, CELL_START, self.cluster_id)
             sheet_client.assert_not_called()
@@ -602,8 +601,8 @@ class CellFormatPipelineTests(unittest.TestCase):
             store = MemoryCellStore()
             persisted, _ = self.persist_with_store(prepared_path, prepared["prepared_sha256"], store)
             configuration = settings.CellSheetConfiguration(
-                None, "Cell Reports", "legacy-workbook", "writer@example.test",
-                ("finance@example.test",), True, True, None,
+                None, "Cell Reports", "writer@example.test",
+                ("finance@example.test",), None,
             )
             client = Mock()
             client.http_client.request.return_value.json.return_value = {
@@ -644,7 +643,6 @@ class CellFormatPipelineTests(unittest.TestCase):
             }
         configured[accounts[1]][ROLES[0]] = configured[accounts[0]][ROLES[0]]
         with patch.object(settings, "CELL_FORMAT_SPREADSHEET_ID", "synthetic-cell-workbook"), \
-                patch.object(settings, "LEGACY_SPREADSHEET_ID", "synthetic-legacy-workbook"), \
                 patch.object(settings, "CELL_FORMAT_WRITER_EMAIL", "writer@example.test"), \
                 patch.object(settings, "CELL_FORMAT_FINANCE_EMAILS", ("finance@example.test",)), \
                 patch.object(settings, "CELL_FORMAT_WORKSHEET_IDS", configured):
@@ -696,7 +694,6 @@ class CellFormatPipelineTests(unittest.TestCase):
 
             worksheet_ids = {self.account: {role: 400 + index for index, role in enumerate(ROLES)}}
             with patch.object(settings, "CELL_FORMAT_SPREADSHEET_ID", "synthetic-cell-workbook"), \
-                    patch.object(settings, "LEGACY_SPREADSHEET_ID", "synthetic-legacy-workbook"), \
                     patch.object(settings, "CELL_FORMAT_WRITER_EMAIL", "writer@example.test"), \
                     patch.object(settings, "CELL_FORMAT_FINANCE_EMAILS", ("finance@example.test",)), \
                     patch.object(settings, "CELL_FORMAT_WORKSHEET_IDS", worksheet_ids):
@@ -767,7 +764,6 @@ class CellFormatPipelineTests(unittest.TestCase):
             persisted, _ = self.persist_with_store(prepared_path, prepared["prepared_sha256"], store)
             worksheet_ids = {self.account: {role: 500 + index for index, role in enumerate(ROLES)}}
             with patch.object(settings, "CELL_FORMAT_SPREADSHEET_ID", "synthetic-cell-workbook"), \
-                    patch.object(settings, "LEGACY_SPREADSHEET_ID", "synthetic-legacy-workbook"), \
                     patch.object(settings, "CELL_FORMAT_WRITER_EMAIL", "writer@example.test"), \
                     patch.object(settings, "CELL_FORMAT_FINANCE_EMAILS", ("finance@example.test",)), \
                     patch.object(settings, "CELL_FORMAT_WORKSHEET_IDS", worksheet_ids):

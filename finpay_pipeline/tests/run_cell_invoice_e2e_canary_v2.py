@@ -83,7 +83,6 @@ def configuration(writer):
     account["cell_codes"] = list(account["cell_codes"])
     return {"schema_version": 2, "dummy_data_only": False, "data_classification": "SYNTHETIC_CANARY",
         "spreadsheet_id": WORKBOOK, "approved_v2_spreadsheet_ids": [WORKBOOK],
-        "legacy_spreadsheet_id": "SYNTHETIC_V1_NOT_PUBLISHED",
         "writer_email": writer, "finance_emails": [writer], "accounts": [account],
         "database_target": target, "approved_database_targets": [target],
         "worksheet_targets": {"412110_B": {role: {"worksheet_id": ident, "title": title}

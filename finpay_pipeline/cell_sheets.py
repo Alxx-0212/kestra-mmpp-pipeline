@@ -82,8 +82,25 @@ def _template(day: dict) -> list[tuple[str, str, str]]:
     return rows
 
 
+def _mandiri_editable_inputs(values, row_keys, blocks, layout_version):
+    """Expose only per-cell Cash MANDIRI debit formulas as temporary Sheet inputs."""
+    debit_offset = 3 if layout_version == 2 else 0
+    return [
+        {
+            "row": row_index + 1,
+            "column": block["start_column"] + debit_offset,
+            "report_date": row[0],
+            "cell_code": block["cell_code"],
+        }
+        for row_index, (row_key, row) in enumerate(zip(row_keys, values))
+        if row_key == "CASH:cash:MANDIRI"
+        for block in blocks
+        if block.get("cell_code") is not None
+    ]
+
+
 def _render_wide_matrix(report: dict, *, dummy: bool = False) -> dict:
-    """Render DB-derived date blocks with formulas and no editable cells."""
+    """Render DB-derived date blocks with formula-default per-cell MANDIRI inputs."""
     config = report["configuration"]
     codes = [cell["cell_code"] for cell in config["cells"]]
     if not 1 <= len(codes) <= 3 or len(set(codes)) != len(codes):
@@ -310,16 +327,18 @@ def _render_wide_matrix(report: dict, *, dummy: bool = False) -> dict:
         ranges.append({"report_date": date_string, "start_row": start_row, "end_row": len(matrix)})
     if any(type(value) is int and abs(value) > MAX_EXACT_RUPIAH for row in preview for value in row):
         raise ValueError("report amount exceeds exact spreadsheet integer precision")
+    blocks = [{"slot": "TOTAL" if index == 0 else f"C{index}",
+               "cell_code": None if index == 0 else codes[index - 1],
+               "start_column": offset + 1, "end_column": offset + 6}
+              for index, offset in enumerate(offsets)]
     return {
         "account": config["account"], "cluster_id": config["account"][:-2],
         "report_fingerprint": fingerprint(report), "dummy": dummy,
         "layout_version": 2,
         "values": matrix, "numeric_preview": preview, "row_keys": row_keys,
-        "blocks": [{"slot": "TOTAL" if index == 0 else f"C{index}",
-                    "cell_code": None if index == 0 else codes[index - 1],
-                    "start_column": offset + 1, "end_column": offset + 6}
-                   for index, offset in enumerate(offsets)],
-        "editable_inputs": [], "manual_reset_audit": [],
+        "blocks": blocks,
+        "editable_inputs": _mandiri_editable_inputs(matrix, row_keys, blocks, 2),
+        "manual_reset_audit": [],
         "date_ranges": ranges,
         "opening_saldo_by_date": opening_saldo_by_date,
         "opening_cash_by_date": opening_cash_by_date,
@@ -334,7 +353,7 @@ def render_cell_matrix(report: dict, *, manual_values=None, reset_dates=None, du
     baseline. No source, category, date, or numeric calculation is changed here.
     """
     if manual_values or reset_dates:
-        raise ValueError("manual MANDIRI Sheet inputs and reset tracking are no longer supported")
+        raise ValueError("programmatic manual MANDIRI values and reset dates are unsupported")
     wide = _render_wide_matrix(report, dummy=dummy)
     if presentation_version == 2:
         return wide
@@ -388,11 +407,15 @@ def render_cell_matrix(report: dict, *, manual_values=None, reset_dates=None, du
             rows[0][block["start_column"] - 1] = wide[key][1][old_start]
             rows[1][block["start_column"] - 1:block["end_column"]] = list(REPORT_HEADERS[3:])
         projected[key] = rows
+    row_keys = ["TITLE", "HEADERS", *wide["row_keys"][2:]]
+    editable_inputs = _mandiri_editable_inputs(
+        projected["values"], row_keys, blocks, presentation_version,
+    )
     return {
-        **wide, **projected, "layout_version": presentation_version, "row_keys": ["TITLE", "HEADERS", *wide["row_keys"][2:]],
+        **wide, **projected, "layout_version": presentation_version, "row_keys": row_keys,
         "blocks": blocks, "shared_detail_columns": 3,
         "format_palette": REFERENCE_COLORS.copy(),
-        "editable_inputs": [], "manual_reset_audit": [],
+        "editable_inputs": editable_inputs, "manual_reset_audit": [],
     }
 
 

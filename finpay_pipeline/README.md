@@ -43,16 +43,15 @@ the wrapper task and calls `finpay_cell_range_v1` for the previous day and `ALL`
 clusters. On the installed Kestra `v1.3.26`, `trigger.date` fails inside Schedule
 trigger `inputs`; keep those inputs static and derive dates in task context. The
 range flow remains the manually runnable, date-explicit range processor. Each
-operational day task retries up to six total attempts (one initial attempt plus
-five retries) with exponential delays of 30s, 60s, then a 120s cap. The range
-expander and cohort progress logs use the same retry policy. A recovered task
-resets its future retry sequence to the 30s minimum. The range parent does not
-replay a day subflow after the child exhausts its retries, and terminal Telegram
-notifications remain single-attempt. The cell publisher keeps no publication
-snapshots or write-state rows. Rewriting the same date block is idempotent, while
-mutation retries remain disabled in the Google HTTP transport. After each
-successful live date/cluster cohort, the range waits 30s before starting the next
-cohort; this also preserves spacing when a new per-cohort Sheets client is created.
+operational day task retains its six-attempt exponential retry schedule for
+retryable work. The range expander and cohort progress logs use the same policy.
+The cell publisher keeps no publication snapshots or write-state rows. Rewriting
+the same date block is idempotent, while mutation retries remain disabled in the
+Google HTTP transport. After a write attempt, safe failure output reaches a
+no-retry verification gate; ambiguous or unverified writes stop the range rather
+than replaying the publisher. After each successful live date/cluster cohort,
+the range waits 30s before starting the next cohort; this also preserves spacing
+when a new per-cohort Sheets client is created.
 Dry runs and database-only runs skip this wait.
 The current registered scheduler is enabled only under explicit authorization;
 local workflow edits alone do not change Kestra runtime state.
@@ -96,8 +95,7 @@ left unchanged. Keep tab IDs stable; arbitrary retargeting to another workbook o
 role is rejected. Assign each cluster to only one destination flow and give each
 copied flow a unique ID.
 
-Flow defaults read `FINPAY_CELL_SPREADSHEET_NAME` and
-`FINPAY_LEGACY_SPREADSHEET_ID` from Kestra secrets; optional
+Flow defaults read `FINPAY_CELL_SPREADSHEET_NAME` from Kestra secrets; optional
 `FINPAY_CELL_SPREADSHEET_ID` pins the destination. `FINPAY_CELL_WRITER_EMAIL`
 and `FINPAY_CELL_FINANCE_EMAILS` configure the writer and expected existing
 Finance access identities.
@@ -184,7 +182,7 @@ explicit operation.
 Bulk and range/day reporting tasks explicitly use the `cell_reporting_network`
 flow variable. These local flow defaults must match the exact shared Docker
 network name for the active Compose project (currently
-`kestra-mmpp-local-20261020_mmpp-finance-network`); the range parent forwards its
+`mmpp-finpay-range-test-20261126_mmpp-finance-network`); the range parent forwards its
 value to each day child. Render the project-specific name when deploying to a
 different Compose project.
 `kestra.plugins.configurations` does not set this runner-instance property, so
@@ -200,8 +198,8 @@ writes. It opens the exact pinned workbook or resolves the unique configured nam
 creates a missing name-only workbook, and ensures the exact account/role worksheet
 IDs and titles. It shares only a newly created workbook with configured Finance
 editors; existing workbook sharing and unmanaged protections remain unchanged.
-Spreadsheet name/optional ID, distinct legacy ID, writer, and Finance editor
-identities must be configured. `write_gsheet=false` keeps the bulk
+Spreadsheet name/optional ID, writer, and Finance editor identities must be
+configured. `write_gsheet=false` keeps the bulk
 acquisition/preprocessing/DB path independent from Google writes.
 Daily persistence validates and atomically replaces only the requested complete
 cell/date cohort. It does not require other dates or clear the current cohort if
@@ -217,17 +215,20 @@ never store cumulative SALDO; the Summary uses formulas so later balances
 recalculate. Combined MANDIRI locates the next date's displayed
 `TRANSFER MASUK DARI FINPAY` row and uses its KREDIT, sourced from the underlying
 `CASHOUT APOLLO` measure. It displays `PENDING NEXT DAY` when that date is absent.
-Manual MANDIRI inputs and reset tracking are unsupported. Full-history coverage
+Each per-cell `CASH:cash:MANDIRI` Summary DEBET formula is temporarily editable
+by configured Finance editors. A Sheet-only edit is not persisted or tracked;
+republishing that date restores the DB-derived formula. Full-history coverage
 checks remain for bulk calculations; the requested Sheet range itself is never
 widened implicitly. The configured balance boundary remains `2026-10-01`, and
 source balance evidence remains in the ledger.
 
-Bulk persistence and Sheet publication retain their configured Kestra task
-retries. Persistence reuses the same prepared bundle without duplicating evidence.
-A standalone day, range child, or bulk run changes only its requested date block(s);
+Persistence reuses the same prepared bundle without duplicating evidence. A
+standalone day, range child, or bulk run changes only its requested date block(s);
 dates outside the selection remain intact. Rewriting a date block from current DB
-rows is idempotent. The HTTP adapter does not retry mutation requests; read-only
-review is required before rerunning after an ambiguous live outcome.
+rows is idempotent. The day publisher retains its configured retry schedule only
+for retryable pre-write failures; post-write outcomes are gated without replay.
+The HTTP adapter does not retry mutation requests. Review the target before any
+explicitly authorized recovery after an ambiguous live outcome.
 
 Existing flow IDs remain stable. Cell publication reads persisted database
 history directly and does not emit or require a publication handoff artifact;
@@ -325,23 +326,55 @@ no-config entry points must not require that upload or pin.
 
 Cell evidence uses the separate `finpay_cell_*_v1` relations. Each cluster has
 four outputs: Summary, Invoice, Unusual, and Reversal, all in a dedicated workbook
-distinct from the legacy target. Invoice is FinPay-only: separate C1/C2/optional
-C3 panels with CASH IN - NGRS, SELLTHRU, and ACCOUNTING sections. QRISDUWIT
-disbursement dates appear inside Cash In, not in another cell detail worksheet.
-LinkAja calculations and fee rows are not included.
+distinct from the legacy target. Invoice has separate C1/C2/optional C3 panels
+with CASH IN - NGRS, SELLTHRU, and ACCOUNTING sections. QRISDUWIT disbursement
+dates appear inside Cash In, not in another cell detail worksheet. Cash In also
+contains the legacy LinkAja expected-fee and in-cluster-fee rows. Each cell's
+KREDIT values are formulas keyed by report date, cluster ID, and cell ID against
+the shared `LinkAja` worksheet; fee values remain owned and written by the
+separate LinkAja workflow.
+
+The cell-aware `LinkAja` sheet uses three header rows: cluster titles, `CELL
+<code>` headers, and `REPORT DATE` plus the expected and in-cluster fee metrics.
+Each cluster has one shared date column followed by per-cell fee columns. `REPORT
+DATE` is `DD/MM/YYYY` text. Invoice formulas use `INDEX`/`MATCH` on the cluster
+and cell headers to locate the relevant columns, then sum the requested date. A
+missing date/cell value returns zero as in the legacy invoice behavior.
+
+FinPay preflight creates a header-only `LinkAja` tab in this cell-aware layout
+when absent, including the current cluster/cell header blocks. It validates an
+existing wide header and ensures a managed full-sheet protection without
+rewriting LinkAja values or formatting. A non-cell or incompatible layout fails
+closed. The separate LinkAja workflow remains the owner of fee values and sheet
+formatting. Both workflows must target the same workbook.
 
 Current Summary presentation uses shared A:C and cell blocks D:F, H:J, L:N.
-Bank rows are formula-derived from report data; no Sheet cells are editable inputs. Invoice
-titles merge each panel as `C1 | CELL 412111`, report-date columns are 140px,
+The base alias tab (for example, `PKY`) is the detail-facing Summary view; this
+cell-format layout does not create a separate `Detail` role. Each configured
+cell-code block's `CASH:cash:MANDIRI` DEBET formula cell is opened to Finance;
+all other Summary cells and the complete Invoice, Unusual, and Reversal tabs
+remain locked. A manual edit replaces that formula in Sheets only; republishing
+the same date restores the DB-derived formula and does not persist the override
+or feed it into reversal calculations. Each configured Finance editor must
+already have Drive-level edit access to an existing workbook; preflight never
+changes existing workbook sharing. Invoice titles merge each panel as
+`C1 | CELL 412111`, report-date columns are 140px,
 and panels have three blank separator columns. Invoice days retain two blank
 rows and continuous panel side rails. Unusual/Reversal display validated relative
 CELL numbers 1-3, preserve semantic widths and muted stripes, and separate each
 visible date with a top border. Source full cell codes remain in evidence.
 
-All four role worksheets are ensured by exact workbook, title, and worksheet ID
-before persistence when Sheets output is enabled. Name-only missing workbooks and
-missing alias tabs are created; a pinned missing ID fails closed. Only newly
-created workbooks are shared with configured Finance editors. After selected data
+In the previous-format production layout, each base alias sheet contains a
+Detail/Cash section. The legacy writer exposes only the MANDIRI D cell on each
+`CASH`/`MANDIRI` row to `FINPAY_MANDIRI_EDITOR_EMAILS`; all other Detail cells,
+including the full Invoice area, remain protected. Keep MANDIRI-only editors out
+of `FINPAY_PROTECTION_EDITOR_EMAILS`, which applies to other protected cells.
+
+All four role worksheets and the shared LinkAja source worksheet are ensured by
+exact workbook and title before persistence when Sheets output is enabled.
+Name-only missing workbooks and missing tabs are created; a pinned missing ID
+fails closed. Only newly created workbooks are shared with configured Finance
+editors. After selected data
 is persisted, the publisher locates
 each requested date from column A and inserts, replaces, or resizes only that
 date's block. Range and bulk flows finish persistence for their full selection
@@ -351,12 +384,18 @@ SALDO formulas recalculate over the persisted history; combined MANDIRI looks up
 the following date's `TRANSFER MASUK DARI FINPAY` row and reads its KREDIT, sourced
 from `CASHOUT APOLLO`. It displays `PENDING NEXT DAY` if that source date is unavailable. The database stores no publication snapshots or
 `PENDING`/`IN_FLIGHT`/`UNKNOWN` write state. Date-block row mutations, values,
-and managed display-only protection updates across the four role tabs share one
+and managed per-cell protection updates across the four role tabs share one
 `spreadsheets.batchUpdate` when the payload fits the configured byte limit;
-larger payloads split into bounded batches. The writer removes legacy MANDIRI
-input holes and temporary publisher guards, but leaves unmanaged protections and
-workbook sharing unchanged. One targeted grid-data readback verifies date-block
-values/formulas and white Invoice spacer backgrounds.
+larger payloads split into bounded batches. The writer reasserts a whole-sheet
+computed protection with only the per-cell Cash MANDIRI input cells exempted,
+and adds strict editor protection for those cells. It migrates only the known
+legacy MANDIRI holes and publisher guards; unmanaged protections and workbook
+sharing remain untouched. One targeted grid-data readback derives editable
+Summary cells from the final A:C labels and verifies formulas after normalizing
+Google Sheets' optional quotes around the simple `LinkAja` sheet name, along
+with date-block values and white Invoice spacer fills. A separate metadata-only
+readback verifies complete protection ranges so grid-range clipping cannot hide
+per-cell Finance protections.
 The current source configures the dedicated cell Google client with a 30-second
 connection timeout and a 300-second response-read timeout (the prior source values
 were 10/120 seconds). This source change does not update a deployed image
@@ -376,7 +415,9 @@ or across separate processes/stacks using the same service account. Do not run
 independent publishers concurrently against the same workbook without shared
 quota coordination. A `ReadTimeout` is not proof of a quota rejection; HTTP 429 is the
 explicit rate-limit response. The cell HTTP transport sets `max_retries=0`,
-including for mutations; existing Kestra task retry policies remain unchanged.
+including for mutations. Kestra retry counts/backoff remain configured; the day
+publisher raises only retryable pre-write failures, while post-write outcomes
+are reported and fail through a no-retry verification gate.
 
 Read-only metadata and value fetches retry HTTP 408/429/500/502/503/504,
 Drive 403 rate/quota errors explicitly identified by `usageLimits`, and
@@ -389,15 +430,18 @@ A checksum proves integrity, not source authority: deployment must
 restrict non-dry source imports to approved callers. Stored-coverage checks apply
 to full-history bulk calculations; a date-scoped daily run validates its complete
 cell/date cohort without requiring earlier dates or persisting a cumulative
-balance. Formula-derived SALDO and MANDIRI recalculate from the Sheet's persisted
-date blocks; manual MANDIRI values and publication-state gates are unsupported.
+balance. Formula-derived SALDO and MANDIRI recalculate from persisted source data.
+Sheet-only MANDIRI edits are temporary: they replace the formula until a rerun
+rewrites that date's block. They do not alter PostgreSQL or downstream reversal
+calculations. Programmatic manual values, override records, and publication-state
+gates remain unsupported.
 
 A byte-different XLSX creates a new source generation because generation identity
 includes the source-file SHA-256. If its normalized-row fingerprint and row count
-are unchanged, the persisted business rows remain equivalent. Combined MANDIRI
-looks up the following date's displayed `TRANSFER MASUK DARI FINPAY` row and uses
-its KREDIT, sourced from `CASHOUT APOLLO`; it is never manually edited or reset in
-Google Sheets.
+are unchanged, the persisted business rows remain equivalent. Per-cell MANDIRI
+formulas look up the following date's displayed `TRANSFER MASUK DARI FINPAY` row
+and use its KREDIT, sourced from `CASHOUT APOLLO`; a manual Sheet edit is temporary
+and is not persisted to PostgreSQL.
 
 ## Data Contracts
 
@@ -501,10 +545,11 @@ keys are sorted, while list order is preserved.
 - Keep date-block writes sequential and preserve the existing Kestra retry/backoff and 30-second cohort pause.
 - Before persistence, resolve the exact workbook by pinned ID or unique exact name. Create a missing name-only workbook and missing alias tabs; a missing pinned ID fails closed. Share only new workbooks with configured Finance editors; preserve sharing on existing workbooks.
 - Persist all selected range data before starting its Sheet publication pass. Locate date blocks by `REPORT DATE` in column A and replace only requested dates; repeated writes of the same persisted date block are idempotent.
-- Batch each date's row mutations, four-role values, and managed protection updates into `spreadsheets.batchUpdate` requests, splitting only when the byte bound requires it. Remove only legacy MANDIRI input holes and publisher guards; preserve unmanaged protections and sharing. Readback remains separate; mutation requests are not retried by the HTTP adapter.
+- Batch each date's row mutations, four-role values, and managed protection updates into `spreadsheets.batchUpdate` requests, splitting only when the byte bound requires it. Remove only legacy MANDIRI input holes and publisher guards; preserve unmanaged protections and sharing. A targeted grid-data readback verifies values, normalized formulas, editable cells, and spacer fills; a metadata-only readback verifies complete protection ranges.
+- Keep the existing day publisher retry/backoff configuration, but raise only retryable pre-write failures. A safe failure result after a write attempt is followed by a no-retry gate that fails the child flow and stops sequential range publication.
 - Do not store publication snapshots, write statuses, manual MANDIRI overrides, or reset records. SALDO and combined MANDIRI are formula-derived from persisted date data.
 - Previous-format writers replace the requested date, grow row capacity, and repair the stable `LinkAja` reference worksheet before invoice formulas use it. LinkAja source population remains outside this package.
-- Previous-format sheets retain A:F cash flow and H:K invoice panels, DETAIL/MANDIRI/Cash order, uppercase literal text, date separators, and editable protected MANDIRI inputs. The expected pembelian fee is count times Rp200, distinct from the Rp20 transaction-fee cap.
+- The previous-format workflow remains separate: its sheets retain A:F cash flow and H:K invoice panels, DETAIL/MANDIRI/Cash order, uppercase literal text, date separators, and a legacy D-column MANDIRI input. The cell format uses separate role tabs and per-cell D:F/H:J/L:N blocks; do not reuse legacy coordinates or row-writing code. The expected pembelian fee is count times Rp200, distinct from the Rp20 transaction-fee cap.
 
 ## Run And Validate
 
@@ -513,6 +558,11 @@ Only terminal `SUCCESS` is success; inspect task logs otherwise. Bulk/range
 backfills process dates in ascending order and stop on failure; date-scoped day
 requests can run independently. Keep schedules disabled until separately
 approved commissioning.
+The date-explicit range flow defaults `cell_finance_emails` from its secret-backed
+flow variable and allows a per-execution override alongside the optional
+`cell_spreadsheet_id` override. Keep source defaults secret-backed. For an
+isolated test, pass the verified test-copy ID and the Finance editor identities
+already granted access, without changing secrets or workbook sharing.
 
 Before a production backfill, take a verified external backup and baseline
 counts, verify the pipeline role's schema/table privileges, and initialize only

@@ -360,9 +360,9 @@ def _verify_style(adapter, matrix, previous=None, *, allow_unattested=False):
         raise ValueError("incomplete style readback")
 
 
-def validate_output_targets(spreadsheet_id, legacy_spreadsheet_id, accounts, targets):
-    if not spreadsheet_id or spreadsheet_id == legacy_spreadsheet_id:
-        raise ValueError("v2 workbook must be distinct from v1/legacy workbook")
+def validate_output_targets(spreadsheet_id, accounts, targets):
+    if not spreadsheet_id:
+        raise ValueError("cell reporting workbook ID is required")
     if set(targets) != set(accounts):
         raise ValueError("v2 target roster differs from report account roster")
     ids, titles = set(), set()

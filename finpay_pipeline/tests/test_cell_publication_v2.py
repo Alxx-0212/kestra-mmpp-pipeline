@@ -15,7 +15,6 @@ from finpay_pipeline.cell_publication_v2 import (
 BASE_ENV = {
     "CELL_FORMAT_SPREADSHEET_ID": "cell-workbook",
     "CELL_FORMAT_SPREADSHEET_NAME": "Cell Reports",
-    "CELL_FORMAT_LEGACY_SPREADSHEET_ID": "legacy-workbook",
     "CELL_FORMAT_WRITER_EMAIL": "writer@example.test",
     "CELL_FORMAT_FINANCE_EMAILS": "finance@example.test",
 }
@@ -35,16 +34,13 @@ class CellPublicationTargetTests(unittest.TestCase):
             }
             targets[account] = sheet_targets(
                 cluster_id, worksheet_ids=role_ids, configuration=configuration,
-            )[2]
+            )[1]
             next_id += len(ROLES)
         return configuration, accounts, targets
 
-    def test_exact_titles_and_ids_are_unique_on_one_nonlegacy_workbook(self):
+    def test_exact_titles_and_ids_are_unique_on_one_pinned_workbook(self):
         configuration, accounts, targets = self._targets()
-        validate_output_targets(
-            configuration.spreadsheet_id, configuration.legacy_spreadsheet_id,
-            accounts, targets,
-        )
+        validate_output_targets(configuration.spreadsheet_id, accounts, targets)
         for account, roles in targets.items():
             for role, target in roles.items():
                 self.assertEqual(
@@ -52,16 +48,13 @@ class CellPublicationTargetTests(unittest.TestCase):
                 )
                 self.assertEqual(target.spreadsheet_id, "cell-workbook")
 
-    def test_target_validation_rejects_legacy_workbook_and_reused_ids(self):
-        configuration, accounts, targets = self._targets()
-        with self.assertRaisesRegex(ValueError, "distinct"):
-            validate_output_targets(
-                configuration.legacy_spreadsheet_id, configuration.legacy_spreadsheet_id,
-                accounts, targets,
-            )
+    def test_target_validation_requires_a_workbook_and_rejects_reused_ids(self):
+        _, accounts, targets = self._targets()
+        with self.assertRaisesRegex(ValueError, "workbook ID is required"):
+            validate_output_targets("", accounts, targets)
         _, accounts, targets = self._targets(duplicate_ids=True)
         with self.assertRaisesRegex(ValueError, "unique"):
-            validate_output_targets("cell-workbook", "legacy-workbook", accounts, targets)
+            validate_output_targets("cell-workbook", accounts, targets)
 
     def test_snapshot_status_publishers_are_retired(self):
         with self.assertRaisesRegex(RuntimeError, "stateful cell publication is retired"):

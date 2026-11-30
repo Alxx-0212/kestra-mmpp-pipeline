@@ -1,11 +1,12 @@
 import json
 import re
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from finpay_pipeline.cell_publication import (
-    CellWorksheetTarget, _bounded_date_write_batches, _invoice_spacer_ranges,
-    publish_cell_date_blocks,
+    CellWorksheetTarget, _bounded_date_write_batches, _expected_mandiri_editable_inputs,
+    _invoice_spacer_ranges, publish_cell_date_blocks,
 )
 
 
@@ -24,12 +25,25 @@ class FakeSpreadsheet:
         self.column_widths = {role: {} for role in targets}
         self.cell_formats = {role: {} for role in targets}
         self.grid_data_reads = 0
+        self.unscoped_protection_reads = 0
+        self.unscoped_protection_params = []
+        self.range_scoped_protection_readback = False
+        self.canonicalize_linkaja_sheet_reference = False
+        self.next_protected_range_id = 1
+        self.implicit_owner_emails = []
 
     def fetch_sheet_metadata(self, params=None):
         if params and params.get("includeGridData"):
             self.grid_data_reads += 1
+        else:
+            self.unscoped_protection_reads += 1
+            self.unscoped_protection_params.append(dict(params or {}))
         sheets = []
         for role, target in self.targets.items():
+            protected_ranges = list(self.protections[role])
+            if params and params.get("includeGridData") and self.range_scoped_protection_readback:
+                protected_ranges = [item for item in protected_ranges
+                                    if item.get("description") != "FINPAY CELL REPORT V1:BANK INPUT"]
             sheet = {
                 "properties": {
                     "sheetId": target.worksheet_id,
@@ -39,7 +53,7 @@ class FakeSpreadsheet:
                         "columnCount": self.column_count[role],
                     },
                 },
-                "protectedRanges": list(self.protections[role]),
+                "protectedRanges": protected_ranges,
                 "merges": list(self.merges[role]),
             }
             if params and params.get("includeGridData"):
@@ -150,17 +164,48 @@ class FakeSpreadsheet:
                         if cell is None or not cell:
                             target_row[column] = ""
                         else:
-                            target_row[column] = next(iter(cell.values()))
+                            entered_value = next(iter(cell.values()))
+                            if (self.canonicalize_linkaja_sheet_reference
+                                    and "formulaValue" in cell):
+                                entered_value = entered_value.replace("'LinkAja'!", "LinkAja!")
+                            target_row[column] = entered_value
             elif operation == "addProtectedRange":
                 role = self._role_for_id(value["protectedRange"]["range"]["sheetId"])
-                self.protections[role].append({**value["protectedRange"], "protectedRangeId": len(self.protections[role]) + 1})
+                used_ids = {item["protectedRangeId"] for items in self.protections.values()
+                            for item in items if "protectedRangeId" in item}
+                while self.next_protected_range_id in used_ids:
+                    self.next_protected_range_id += 1
+                protected = dict(value["protectedRange"])
+                if self.implicit_owner_emails:
+                    editors = protected.get("editors", {})
+                    protected["editors"] = {
+                        **editors,
+                        "users": sorted(set(editors.get("users", []))
+                                         | set(self.implicit_owner_emails)),
+                    }
+                self.protections[role].append({
+                    **protected,
+                    "protectedRangeId": self.next_protected_range_id,
+                })
+                self.next_protected_range_id += 1
             elif operation == "updateProtectedRange":
-                role = self._role_for_id(value["protectedRange"]["range"]["sheetId"])
                 protected_id = value["protectedRange"]["protectedRangeId"]
+                role = next(role for role, items in self.protections.items()
+                            if any(item.get("protectedRangeId") == protected_id for item in items))
                 index = next(i for i, item in enumerate(self.protections[role])
-                             if item["protectedRangeId"] == protected_id)
-                self.protections[role][index] = {**value["protectedRange"],
-                                                 "protectedRangeId": protected_id}
+                             if item.get("protectedRangeId") == protected_id)
+                protected = dict(value["protectedRange"])
+                if self.implicit_owner_emails:
+                    editors = protected.get("editors", {})
+                    protected["editors"] = {
+                        **editors,
+                        "users": sorted(set(editors.get("users", []))
+                                         | set(self.implicit_owner_emails)),
+                    }
+                self.protections[role][index] = {
+                    **self.protections[role][index], **protected,
+                    "protectedRangeId": protected_id,
+                }
             elif operation == "deleteProtectedRange":
                 protected_id = value["protectedRangeId"]
                 for role in self.protections:
@@ -241,6 +286,43 @@ def _matrix(role, dates, rows_per_date):
     return {"values": values, "date_ranges": date_ranges, "headers": headers}
 
 
+def _per_cell_summary_matrix(dates):
+    width = 11
+    values = [
+        ["REPORT DATE", "SECTION", "KETERANGAN", "C1 | CELL 412111", "", "", "",
+         "C2 | CELL 412112", "", "", ""],
+        ["", "", "", "DEBET", "KREDIT", "SALDO", "", "DEBET", "KREDIT", "SALDO", ""],
+        ["OPENING", "CASH", "Opening balance", 0, 0, 0, "", 0, 0, 0, ""],
+    ]
+    row_keys = ["TITLE", "HEADERS", "OPENING"]
+    date_ranges = []
+    for day in dates:
+        start_row = len(values) + 1
+        values.extend([
+            [day, "CASH", "MANDIRI", "=IFERROR(SUM(1,2),0)", 0, 0, "",
+             "=IFERROR(SUM(1,2),0)", 0, 0, ""],
+            [day, "CASH", "TRANSFER MASUK DARI FINPAY", 0, 1, 0, "", 0, 1, 0, ""],
+        ])
+        row_keys.extend(["CASH:cash:MANDIRI", "CASH:cash:TRANSFER MASUK DARI FINPAY"])
+        date_ranges.append({"report_date": day, "start_row": start_row, "end_row": len(values)})
+    matrix = {
+        "values": values,
+        "row_keys": row_keys,
+        "date_ranges": date_ranges,
+        "blocks": [
+            {"cell_code": "412111", "start_column": 4, "end_column": 7},
+            {"cell_code": "412112", "start_column": 8, "end_column": 11},
+        ],
+        "layout_version": 5,
+        "style_contract": {
+            "role": "summary", "widths": [100] * width,
+            "frozen_rows": 2, "frozen_columns": 3, "merges": [],
+        },
+    }
+    matrix["editable_inputs"] = _expected_mandiri_editable_inputs(matrix)
+    return matrix
+
+
 def _detail_history_matrix(report_date, later_date):
     headers = ["REPORT DATE", "CELL", "NO", "TRANSACTION DATE", "TRANSACTION ID",
                "BASE ID", "TRANSACTION", "KREDIT", "DEBET", "SALDO AWAL",
@@ -297,6 +379,195 @@ class StatelessCellDateWriterTests(unittest.TestCase):
                 and not item.get("unprotectedRanges") for item in spreadsheet.protections[role])
             for role in self.targets
         ))
+
+    def test_summary_protection_tracks_only_cell_mandiri_debet_inputs(self):
+        old, day = "2026-11-13", "2026-11-14"
+        targets = {
+            "summary": SimpleNamespace(
+                role="summary", spreadsheet_id="test-sheet", worksheet_id=11, title="Summary",
+                writer_email="writer@example.test", finance_emails=("viewer@example.test",),
+            ),
+            "invoice": _target("invoice", 12, "Invoice"),
+            "unusual": _target("unusual", 13, "Unusual"),
+            "reversal": _target("reversal", 14, "Reversal"),
+        }
+        summary = _per_cell_summary_matrix([old, day])
+        matrices = {"summary": summary}
+        for role in ("invoice", "unusual", "reversal"):
+            matrices[role] = _matrix(role, [old, day], {old: 1, day: 1})
+        spreadsheet = FakeSpreadsheet(targets, {
+            role: [row[:] for row in matrix["values"]]
+            for role, matrix in matrices.items()
+        })
+        spreadsheet.implicit_owner_emails = ["owner@example.test"]
+        spreadsheet.protections["summary"] = [
+            {
+                "protectedRangeId": 101,
+                "description": "FINPAY CELL REPORT V1:COMPUTED",
+                "range": {"sheetId": 11},
+                "unprotectedRanges": [{"sheetId": 11, "startRowIndex": 4, "endRowIndex": 5,
+                                       "startColumnIndex": 3, "endColumnIndex": 4}],
+                "warningOnly": False,
+                "editors": {"users": ["writer@example.test"]},
+            },
+            {
+                "protectedRangeId": 102,
+                "description": "FINPAY CELL REPORT V1:BANK INPUT",
+                "range": {"sheetId": 11, "startRowIndex": 4, "endRowIndex": 5,
+                          "startColumnIndex": 3, "endColumnIndex": 4},
+                "warningOnly": False,
+                "editors": {"users": ["writer@example.test", "viewer@example.test"]},
+            },
+            {
+                "protectedRangeId": 103,
+                "description": "FinPay protected summary sheet",
+                "range": {"sheetId": 11},
+                "unprotectedRanges": [{"sheetId": 11, "startRowIndex": 4, "endRowIndex": 5,
+                                       "startColumnIndex": 3, "endColumnIndex": 4}],
+                "warningOnly": False,
+                "editors": {"users": ["writer@example.test"]},
+            },
+            {
+                "protectedRangeId": 104,
+                "description": "FinPay protected MANDIRI input row 5",
+                "range": {"sheetId": 11, "startRowIndex": 4, "endRowIndex": 5,
+                          "startColumnIndex": 3, "endColumnIndex": 4},
+                "warningOnly": False,
+                "editors": {"users": ["writer@example.test", "viewer@example.test"]},
+            },
+            {
+                "protectedRangeId": 105,
+                "description": "User-managed note protection",
+                "range": {"sheetId": 11, "startRowIndex": 0, "endRowIndex": 1,
+                          "startColumnIndex": 1, "endColumnIndex": 2},
+                "warningOnly": False,
+                "editors": {"users": ["writer@example.test"]},
+            },
+        ]
+        spreadsheet.next_protected_range_id = 106
+        metadata = spreadsheet.fetch_sheet_metadata()
+        metadata["implicitOwnerEmails"] = []
+
+        publish_cell_date_blocks(spreadsheet, targets, matrices, day, metadata=metadata)
+
+        expected = {
+            (3, 4, 3, 4), (3, 4, 7, 8),
+            (5, 6, 3, 4), (5, 6, 7, 8),
+        }
+        protected = spreadsheet.protections["summary"]
+        computed = [item for item in protected
+                    if item.get("description") == "FINPAY CELL REPORT V1:COMPUTED"]
+        inputs = [item for item in protected
+                  if item.get("description") == "FINPAY CELL REPORT V1:BANK INPUT"]
+        def grid_signatures(items):
+            return {
+                (item.get("startRowIndex", 0), item.get("endRowIndex"),
+                 item.get("startColumnIndex", 0), item.get("endColumnIndex"))
+                for item in items
+            }
+
+        self.assertEqual(len(computed), 1)
+        self.assertEqual(grid_signatures(computed[0].get("unprotectedRanges", [])), expected)
+        self.assertEqual(grid_signatures([item.get("range", {}) for item in inputs]), expected)
+        self.assertTrue(all(
+            set(item.get("editors", {}).get("users", [])) - {"owner@example.test"}
+            == {"writer@example.test", "viewer@example.test"}
+            for item in inputs
+        ))
+        self.assertTrue(any(item.get("description") == "User-managed note protection"
+                            for item in protected))
+        self.assertFalse(any(item.get("description", "").startswith("FinPay protected")
+                             for item in protected))
+
+    def test_protection_verification_uses_unscoped_metadata_readback(self):
+        old, day = "2026-11-13", "2026-11-14"
+        summary = _per_cell_summary_matrix([old, day])
+        matrices = {"summary": summary}
+        for role in ("invoice", "unusual", "reversal"):
+            matrices[role] = _matrix(role, [old, day], {old: 1, day: 1})
+        spreadsheet = FakeSpreadsheet(self.targets, {
+            role: [row[:] for row in matrix["values"]]
+            for role, matrix in matrices.items()
+        })
+        spreadsheet.range_scoped_protection_readback = True
+        metadata = spreadsheet.fetch_sheet_metadata()
+        spreadsheet.unscoped_protection_reads = 0
+        spreadsheet.unscoped_protection_params = []
+
+        publish_cell_date_blocks(spreadsheet, self.targets, matrices, day, metadata=metadata)
+
+        summary_inputs = [item for item in spreadsheet.protections["summary"]
+                          if item.get("description") == "FINPAY CELL REPORT V1:BANK INPUT"]
+        self.assertEqual(spreadsheet.unscoped_protection_reads, 1)
+        self.assertNotIn("includeGridData", spreadsheet.unscoped_protection_params[0])
+        self.assertNotIn("ranges", spreadsheet.unscoped_protection_params[0])
+        self.assertEqual(len(summary_inputs), 4)
+
+    def test_invoice_formula_readback_accepts_sheets_unquoted_linkaja_reference(self):
+        day = "2026-11-14"
+        matrices = {role: _matrix(role, [day], {day: 1}) for role in self.targets}
+        formula = (
+            "=IFERROR(SUMIF(INDEX('LinkAja'!$A:$ZZ,0,MATCH(\"BOLMONG - 422040\","
+            "'LinkAja'!$1:$1,0)),TEXT(DATE(2026,11,14),\"dd/mm/yyyy\"),"
+            "INDEX('LinkAja'!$A:$ZZ,0,MATCH(\"CELL 422041\",'LinkAja'!$2:$2,0))),0)"
+        )
+        matrices["invoice"]["values"][2][3] = formula
+        initial = {
+            role: matrix["values"][:{"summary": 3, "invoice": 2}.get(role, 1)]
+            for role, matrix in matrices.items()
+        }
+        spreadsheet = FakeSpreadsheet(self.targets, initial)
+        spreadsheet.canonicalize_linkaja_sheet_reference = True
+
+        result = publish_cell_date_blocks(spreadsheet, self.targets, matrices, day)
+
+        self.assertEqual(result["http_write_batches"], 1)
+        self.assertEqual(spreadsheet.rows["invoice"][2][3], formula.replace("'LinkAja'!", "LinkAja!"))
+
+    def test_invoice_formula_cells_are_written_as_formulas(self):
+        day = "2026-11-14"
+        matrices = {role: _matrix(role, [day], {day: 1}) for role in self.targets}
+        formula = (
+            "=IFERROR(SUMIF(INDEX('LinkAja'!$A:$ZZ,0,MATCH(\"BOLMONG - 422040\","
+            "'LinkAja'!$1:$1,0)),TEXT(DATE(2026,11,14),\"dd/mm/yyyy\"),"
+            "INDEX('LinkAja'!$A:$ZZ,0,MATCH(\"CELL 422041\",'LinkAja'!$2:$2,0))),0)"
+        )
+        matrices["invoice"]["values"][2][3] = formula
+        initial = {
+            role: matrix["values"][:{"summary": 3, "invoice": 2}.get(role, 1)]
+            for role, matrix in matrices.items()
+        }
+        spreadsheet = FakeSpreadsheet(self.targets, initial)
+
+        publish_cell_date_blocks(spreadsheet, self.targets, matrices, day)
+
+        invoice_formula_values = [
+            cell.get("userEnteredValue", {}).get("formulaValue")
+            for batch in spreadsheet.batches for request in batch
+            for row_data in request.get("updateCells", {}).get("rows", [])
+            for cell in row_data.get("values", [])
+            if cell.get("userEnteredValue", {}).get("formulaValue")
+        ]
+        self.assertIn(formula, invoice_formula_values)
+
+    def test_republishing_a_date_restores_formula_after_temporary_mandiri_edit(self):
+        day = "2026-11-14"
+        formula = "=IFERROR(SUM(1,2),0)"
+        matrices = {role: _matrix(role, [day], {day: 1}) for role in self.targets}
+        matrices["summary"]["values"][3] = [day, "CASH", "MANDIRI", formula, 0, 0]
+        initial = {
+            role: matrix["values"][:{"summary": 3, "invoice": 2}.get(role, 1)]
+            for role, matrix in matrices.items()
+        }
+        spreadsheet = FakeSpreadsheet(self.targets, initial)
+
+        publish_cell_date_blocks(spreadsheet, self.targets, matrices, day)
+        self.assertEqual(spreadsheet.rows["summary"][3][3], formula)
+
+        spreadsheet.rows["summary"][3][3] = 987654
+        publish_cell_date_blocks(spreadsheet, self.targets, matrices, day)
+
+        self.assertEqual(spreadsheet.rows["summary"][3][3], formula)
 
     def test_invoice_spacers_are_whitened_in_the_existing_batch_update(self):
         days = ["2026-11-13", "2026-11-14", "2026-11-15"]
@@ -386,8 +657,10 @@ class StatelessCellDateWriterTests(unittest.TestCase):
 
         with patch("finpay_pipeline.cell_publication_v2._date_format_requests",
                    side_effect=accounting_spacer_requests):
-            with self.assertRaisesRegex(ValueError, "invoice spacer background is not white"):
+            with self.assertRaisesRegex(ValueError, "invoice spacer formatting differs from the white fill contract") as raised:
                 publish_cell_date_blocks(spreadsheet, self.targets, matrices, days[1])
+        self.assertEqual(raised.exception.safe_reason, "date_block_readback_mismatch")
+        self.assertTrue(raised.exception.write_attempted)
         self.assertEqual(spreadsheet.grid_data_reads, 1)
 
     def test_overflow_batches_keep_spacer_styles_with_a_date_value_write(self):

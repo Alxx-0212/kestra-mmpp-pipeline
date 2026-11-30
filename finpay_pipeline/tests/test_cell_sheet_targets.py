@@ -6,15 +6,22 @@ from unittest.mock import Mock, call, patch
 
 from finpay_pipeline.cell_format import bulk_pipeline, pipeline, settings
 from finpay_pipeline.cell_format.settings import account_settings, selected_clusters
+from finpay_pipeline.cell_invoice_sheets import (
+    LINKAJA_CELL_HEADER_ROW_COUNT,
+    LINKAJA_SHEET_NAME,
+    linkaja_cell_header_merge_ranges,
+    linkaja_cell_header_values,
+)
 from finpay_pipeline.cell_workflow import make_cell_sheet_client
-from finpay_pipeline.cell_publication import cell_sheet_validation_error, safe_cell_sheet_error
+from finpay_pipeline.cell_publication import (
+    cell_sheet_publication_error, cell_sheet_validation_error, safe_cell_sheet_error,
+)
 from finpay_pipeline.cell_publication_v2 import ROLES, cell_worksheet_title
 
 
 CLUSTER = "412110"
 ACCOUNT = CLUSTER + "_B"
 BASE_ENV = {
-    "CELL_FORMAT_LEGACY_SPREADSHEET_ID": "legacy-workbook",
     "CELL_FORMAT_WRITER_EMAIL": "writer@example.test",
     "CELL_FORMAT_FINANCE_EMAILS": "finance-a@example.test, finance-b@example.test",
 }
@@ -45,17 +52,37 @@ def _raise_next(failures):
 
 
 class FakeWorksheet:
-    def __init__(self, worksheet_id, title, values=None):
+    def __init__(self, worksheet_id, title, values=None, *, row_count=1000, column_count=26):
         self.id = worksheet_id
         self.title = title
         self.values = [] if values is None else values
         self.protected_ranges = []
         self.developer_metadata = []
-        self.row_count = 1000
-        self.column_count = 26
+        self.merged_ranges = []
+        self.row_count = row_count
+        self.column_count = column_count
+        self.frozen_row_count = 0
 
     def get(self, range_name, value_render_option=None):
+        if range_name == "A1:ZZ3":
+            return self.values[:3]
         return self.values
+
+    def get_all_values(self):
+        return [list(row) for row in self.values]
+
+
+def _linkaja_source_sheet(sheet_id=950):
+    worksheet = FakeWorksheet(sheet_id, LINKAJA_SHEET_NAME, linkaja_cell_header_values())
+    worksheet.protected_ranges = [{
+        "protectedRangeId": sheet_id,
+        "description": "FINPAY CELL LINKAJA WIDE SOURCE",
+        "range": {"sheetId": sheet_id},
+        "warningOnly": False,
+        "editors": {"users": ["writer@example.test"], "domainUsersCanEdit": False},
+        "unprotectedRanges": [],
+    }]
+    return worksheet
 
 
 class FakeHttpClient:
@@ -83,17 +110,27 @@ class FakeWorkbook:
         self.response_sheet_id = None
         self.duplicate_title_after_add = False
         self.next_sheet_id = 1000
+        self.next_protected_range_id = 2000
         self.batch_requests = []
         self.client = FakeHttpClient(self._metadata_request)
 
     def _metadata_request(self, method, url, **kwargs):
         if method != "get" or url != f"https://www.googleapis.com/drive/v3/files/{self.id}":
             raise AssertionError("unexpected fake Drive metadata request")
-        return FakeResponse({"id": self.id, "owners": []})
+        owners = [
+            {"emailAddress": item["emailAddress"]}
+            for item in self.permissions
+            if item.get("role") == "owner" and item.get("emailAddress")
+        ]
+        return FakeResponse({"id": self.id, "owners": owners})
 
     def fetch_sheet_metadata(self, params=None):
         _raise_next(self.metadata_failures)
         self.metadata_calls += 1
+        owner_emails = {
+            item["emailAddress"] for item in self.permissions
+            if item.get("role") == "owner" and item.get("emailAddress")
+        }
         return {
             "spreadsheetId": self.id,
             "properties": {"title": self.title},
@@ -102,7 +139,18 @@ class FakeWorkbook:
                     "sheetId": item.id, "title": item.title,
                     "gridProperties": {"rowCount": item.row_count, "columnCount": item.column_count},
                 },
-                "protectedRanges": item.protected_ranges,
+                "merges": item.merged_ranges,
+                "protectedRanges": [
+                    {
+                        **protection,
+                        "editors": {
+                            **protection.get("editors", {}),
+                            "users": sorted(set(protection.get("editors", {}).get("users", []))
+                                            | owner_emails),
+                        },
+                    }
+                    for protection in item.protected_ranges
+                ],
                 "developerMetadata": item.developer_metadata,
             }
                        for item in self._worksheets],
@@ -127,7 +175,69 @@ class FakeWorkbook:
             if "updateSheetProperties" in request:
                 properties = request["updateSheetProperties"]["properties"]
                 worksheet = next(item for item in self._worksheets if item.id == properties["sheetId"])
-                worksheet.title = properties["title"]
+                if "title" in properties:
+                    worksheet.title = properties["title"]
+                grid = properties.get("gridProperties", {})
+                worksheet.row_count = grid.get("rowCount", worksheet.row_count)
+                worksheet.column_count = grid.get("columnCount", worksheet.column_count)
+                worksheet.frozen_row_count = grid.get("frozenRowCount", worksheet.frozen_row_count)
+                continue
+            if "updateCells" in request:
+                update = request["updateCells"]
+                sheet_id = update["range"]["sheetId"]
+                worksheet = next(item for item in self._worksheets if item.id == sheet_id)
+                start_row = update["range"].get("startRowIndex", 0)
+                start_column = update["range"].get("startColumnIndex", 0)
+                while len(worksheet.values) < start_row + len(update.get("rows", [])):
+                    worksheet.values.append([])
+                for row_offset, row_data in enumerate(update.get("rows", [])):
+                    target = worksheet.values[start_row + row_offset]
+                    for column_offset, cell_data in enumerate(row_data.get("values", [])):
+                        column = start_column + column_offset
+                        while len(target) <= column:
+                            target.append("")
+                        entered = cell_data.get("userEnteredValue", {})
+                        target[column] = next(iter(entered.values()), "")
+                continue
+            if "addProtectedRange" in request:
+                protected = dict(request["addProtectedRange"]["protectedRange"])
+                sheet_id = protected["range"]["sheetId"]
+                worksheet = next(item for item in self._worksheets if item.id == sheet_id)
+                used_ids = {entry["protectedRangeId"] for item in self._worksheets
+                            for entry in item.protected_ranges if "protectedRangeId" in entry}
+                while self.next_protected_range_id in used_ids:
+                    self.next_protected_range_id += 1
+                protected["protectedRangeId"] = self.next_protected_range_id
+                self.next_protected_range_id += 1
+                worksheet.protected_ranges.append(protected)
+                continue
+            if "updateProtectedRange" in request:
+                protected = request["updateProtectedRange"]["protectedRange"]
+                protected_id = protected["protectedRangeId"]
+                worksheet = next(item for item in self._worksheets
+                                 if any(entry.get("protectedRangeId") == protected_id
+                                        for entry in item.protected_ranges))
+                index = next(i for i, entry in enumerate(worksheet.protected_ranges)
+                             if entry.get("protectedRangeId") == protected_id)
+                worksheet.protected_ranges[index] = {
+                    **worksheet.protected_ranges[index], **protected,
+                }
+                continue
+            if "deleteProtectedRange" in request:
+                protected_id = request["deleteProtectedRange"]["protectedRangeId"]
+                for worksheet in self._worksheets:
+                    worksheet.protected_ranges = [
+                        entry for entry in worksheet.protected_ranges
+                        if entry.get("protectedRangeId") != protected_id
+                    ]
+                continue
+            if "mergeCells" in request:
+                merged = request["mergeCells"]
+                worksheet = next(
+                    item for item in self._worksheets
+                    if item.id == merged["range"]["sheetId"]
+                )
+                worksheet.merged_ranges.append(merged["range"])
                 continue
             if "deleteSheet" in request:
                 sheet_id = request["deleteSheet"]["sheetId"]
@@ -143,7 +253,14 @@ class FakeWorkbook:
                 self.next_sheet_id += 1
             if any(item.id == worksheet_id for item in self._worksheets):
                 raise ValueError("duplicate worksheet ID")
-            self._worksheets.append(FakeWorksheet(worksheet_id, properties["title"]))
+            grid = properties.get("gridProperties", {})
+            self._worksheets.append(FakeWorksheet(
+                worksheet_id,
+                properties["title"],
+                row_count=grid.get("rowCount", 1000),
+                column_count=grid.get("columnCount", 26),
+            ))
+            self._worksheets[-1].frozen_row_count = grid.get("frozenRowCount", 0)
             if self.duplicate_title_after_add:
                 self._worksheets.append(FakeWorksheet(worksheet_id + 1, properties["title"]))
             response_id = worksheet_id if self.response_sheet_id is None else self.response_sheet_id
@@ -288,6 +405,7 @@ class CellSheetTargetTests(unittest.TestCase):
             ))
             for index, role in enumerate(ROLES)
         ]
+        worksheets.append(_linkaja_source_sheet())
         workbook = FakeWorkbook("selected", config.spreadsheet_name, worksheets)
         client = FakeClient([workbook])
 
@@ -331,12 +449,12 @@ class CellSheetTargetTests(unittest.TestCase):
         self.assertEqual(daily["clusters"], list(clusters))
         self.assertEqual(bulk["clusters"], list(clusters))
 
-    def test_target_configuration_rejects_invalid_identity_and_editor_settings(self):
-        with self.assertRaisesRegex(ValueError, "distinct from the legacy"):
-            settings.sheet_configuration({
-                **BASE_ENV,
-                "CELL_FORMAT_SPREADSHEET_ID": "legacy-workbook",
-            })
+    def test_target_configuration_does_not_require_legacy_workbook_id(self):
+        configuration = settings.sheet_configuration({
+            **BASE_ENV,
+            "CELL_FORMAT_SPREADSHEET_ID": "cell-workbook",
+        })
+        self.assertEqual(configuration.spreadsheet_id, "cell-workbook")
         for value in ("", "not-an-email", "a@example.test,a@example.test"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 settings.sheet_configuration({
@@ -407,10 +525,12 @@ class CellSheetTargetTests(unittest.TestCase):
             )
             for index, role in enumerate(ROLES)
         ]
+        worksheets.append(_linkaja_source_sheet())
         permissions = [
             {"emailAddress": email, "role": "writer"}
             for email in ("writer@example.test", "finance-a@example.test", "finance-b@example.test")
         ]
+        permissions.append({"emailAddress": "owner@example.test", "role": "owner"})
         workbook = FakeWorkbook("existing", "Cell Reports", worksheets, permissions)
         workbook.metadata_failures = [APIError(503)]
         workbook.permission_failures = [APIError(429)]
@@ -432,7 +552,7 @@ class CellSheetTargetTests(unittest.TestCase):
         self.assertIs(resolved, workbook)
         self.assertEqual(spreadsheet_id, "existing")
         self.assertEqual(set(targets), set(ROLES))
-        self.assertEqual(sleep.call_args_list, [call(2)] * 4)
+        self.assertEqual(sleep.call_args_list, [call(2)] * 5)
         self.assertEqual(len(workbook.worksheet_listing_failures), 1)
 
     def legacy_test_missing_named_workbook_is_created_and_shared_inside_journal(self):
@@ -746,6 +866,33 @@ class CellSheetTargetTests(unittest.TestCase):
         self.assertEqual(summary["safe_reason"], "committed_worksheet_missing")
         self.assertNotIn(private_detail, json.dumps(summary))
 
+    def test_publication_error_is_non_retryable_after_mutation_and_value_free(self):
+        secret_detail = "formula values and private cell payload"
+        error = cell_sheet_publication_error(
+            secret_detail, "date_block_grid_readback", "date_block_readback_mismatch",
+            role="invoice", report_date="2026-10-01", write_attempted=True,
+        )
+
+        summary = safe_cell_sheet_error(error, publication=True)
+
+        self.assertEqual(summary["safe_reason"], "date_block_readback_mismatch")
+        self.assertEqual(summary["setup_phase"], "date_block_grid_readback")
+        self.assertEqual(summary["role"], "invoice")
+        self.assertEqual(summary["report_date"], "2026-10-01")
+        self.assertTrue(summary["write_attempted"])
+        self.assertFalse(summary["retryable_prewrite"])
+        self.assertNotIn(secret_detail, json.dumps(summary))
+
+    def test_only_transient_prewrite_errors_are_retryable(self):
+        summary = safe_cell_sheet_error(APIError(503), publication=True)
+        self.assertFalse(summary["write_attempted"])
+        self.assertTrue(summary["retryable_prewrite"])
+
+        error = APIError(503)
+        error.write_attempted = True
+        summary = safe_cell_sheet_error(error, publication=True)
+        self.assertFalse(summary["retryable_prewrite"])
+
     def legacy_test_ambiguous_add_sheet_reconciles_exact_readback_but_never_retries(self):
         workbook = FakeWorkbook("existing", "Cell Reports")
         workbook.fail_add = "after"
@@ -773,6 +920,7 @@ class CellSheetTargetTests(unittest.TestCase):
             )
             for index, role in enumerate(ROLES)
         ]
+        worksheets.append(_linkaja_source_sheet())
         workbook = FakeWorkbook(
             "existing", "Cell Reports", worksheets,
             [{"emailAddress": "writer@example.test", "role": "owner"}],
@@ -783,11 +931,121 @@ class CellSheetTargetTests(unittest.TestCase):
         )
         self.assertEqual(
             [targets[role].worksheet_id for role in ROLES],
-            [worksheet.id for worksheet in worksheets],
+            [worksheet.id for worksheet in worksheets[:len(ROLES)]],
         )
         self.assertEqual(workbook.add_requests, [])
         self.assertEqual(workbook.shares, [])
         self.assertEqual(created_count, 0)
+
+    def test_blank_linkaja_support_tab_gets_cell_headers_and_display_only_protection(self):
+        worksheets = [
+            FakeWorksheet(
+                index + 900,
+                cell_worksheet_title(ACCOUNT, role, settings.CELL_FORMAT_NAMING_SCHEME),
+            )
+            for index, role in enumerate(ROLES)
+        ]
+        worksheets.append(FakeWorksheet(950, LINKAJA_SHEET_NAME))
+        permissions = [
+            {"emailAddress": email, "role": "writer"}
+            for email in ("writer@example.test", "finance-a@example.test", "finance-b@example.test")
+        ]
+        permissions.append({"emailAddress": "owner@example.test", "role": "owner"})
+        workbook = FakeWorkbook("existing", "Cell Reports", worksheets, permissions)
+        client = FakeClient([workbook])
+        environment = {
+            **BASE_ENV,
+            "CELL_FORMAT_SPREADSHEET_ID": "existing",
+            "CELL_FORMAT_SPREADSHEET_NAME": "Cell Reports",
+        }
+
+        with patch.dict("os.environ", environment, clear=True):
+            result = pipeline.ensure_cell_sheet_targets(
+                [CLUSTER], {"client_email": "writer@example.test"},
+                sheet_client_factory=lambda credentials, **kwargs: client,
+            )
+
+        linkaja = next(item for item in workbook.worksheets() if item.title == LINKAJA_SHEET_NAME)
+        self.assertEqual(linkaja.values, linkaja_cell_header_values())
+        self.assertEqual(linkaja.column_count, len(linkaja_cell_header_values()[0]))
+        self.assertEqual(linkaja.frozen_row_count, LINKAJA_CELL_HEADER_ROW_COUNT)
+        self.assertEqual(len(linkaja.merged_ranges), len(linkaja_cell_header_merge_ranges()))
+        self.assertEqual(linkaja.protected_ranges[0]["description"],
+                         "FINPAY CELL LINKAJA WIDE SOURCE")
+        self.assertEqual(result["created_worksheets"], 0)
+
+    def test_existing_wide_linkaja_protection_is_preserved_without_rewriting_data(self):
+        values = linkaja_cell_header_values() + [["existing LinkAja data"]]
+        worksheet = FakeWorksheet(950, LINKAJA_SHEET_NAME, values)
+        worksheet.protected_ranges = [{
+            "protectedRangeId": 950,
+            "description": "LinkAja protected cell-aware fee summary sheet",
+            "range": {"sheetId": 950},
+            "warningOnly": False,
+            "editors": {"users": ["writer@example.test", "linkaja-writer@example.test"],
+                        "domainUsersCanEdit": False},
+            "unprotectedRanges": [],
+        }]
+        workbook = FakeWorkbook("existing", "Cell Reports", [worksheet])
+        before = [row[:] for row in worksheet.values]
+
+        metadata, created = pipeline._ensure_linkaja_source_sheet(
+            workbook, workbook.fetch_sheet_metadata(), create_missing=False,
+            writer_email="writer@example.test",
+        )
+
+        self.assertEqual(worksheet.values, before)
+        self.assertEqual(created, 0)
+        self.assertEqual(workbook.batch_requests, [])
+        self.assertEqual(
+            [item.get("description") for item in metadata["sheets"][0]["protectedRanges"]],
+            ["LinkAja protected cell-aware fee summary sheet"],
+        )
+        self.assertEqual(workbook.shares, [])
+
+    def test_existing_wide_linkaja_without_lock_fails_closed_without_mutation(self):
+        values = linkaja_cell_header_values() + [["existing LinkAja data"]]
+        worksheet = FakeWorksheet(950, LINKAJA_SHEET_NAME, values)
+        workbook = FakeWorkbook("existing", "Cell Reports", [worksheet])
+        before = [row[:] for row in worksheet.values]
+
+        with self.assertRaisesRegex(ValueError, "must already be fully protected"):
+            pipeline._ensure_linkaja_source_sheet(
+                workbook, workbook.fetch_sheet_metadata(), create_missing=False,
+                writer_email="writer@example.test",
+            )
+
+        self.assertEqual(worksheet.values, before)
+        self.assertEqual(worksheet.protected_ranges, [])
+        self.assertEqual(workbook.batch_requests, [])
+        self.assertEqual(workbook.shares, [])
+
+    def test_incompatible_linkaja_sheet_fails_closed_without_rewriting_data(self):
+        old_values = [["REPORT DATE", "OLD CLUSTER BLOCK", "OLD FEE"]]
+        worksheets = [FakeWorksheet(950, LINKAJA_SHEET_NAME, [row[:] for row in old_values])]
+        permissions = [
+            {"emailAddress": email, "role": "writer"}
+            for email in ("writer@example.test", "finance-a@example.test", "finance-b@example.test")
+        ]
+        permissions.append({"emailAddress": "owner@example.test", "role": "owner"})
+        workbook = FakeWorkbook("existing", "Cell Reports", worksheets, permissions)
+        client = FakeClient([workbook])
+        environment = {
+            **BASE_ENV,
+            "CELL_FORMAT_SPREADSHEET_ID": "existing",
+            "CELL_FORMAT_SPREADSHEET_NAME": "Cell Reports",
+        }
+
+        with patch.dict("os.environ", environment, clear=True):
+            with self.assertRaisesRegex(ValueError, "cell header"):
+                pipeline.ensure_cell_sheet_targets(
+                    [CLUSTER], {"client_email": "writer@example.test"},
+                    sheet_client_factory=lambda credentials, **kwargs: client,
+                )
+
+        linkaja = next(item for item in workbook.worksheets() if item.title == LINKAJA_SHEET_NAME)
+        self.assertEqual(linkaja.values, old_values)
+        self.assertEqual(workbook.batch_requests, [])
 
     def test_name_only_target_preflight_creates_workbook_and_exact_role_tabs(self):
         client = FakeClient()
@@ -803,12 +1061,19 @@ class CellSheetTargetTests(unittest.TestCase):
         self.assertEqual(client.create_calls, ["Cell Reports"])
         workbook = client.workbooks[result["spreadsheet_id"]]
         self.assertTrue(result["created_workbook"])
-        self.assertEqual(result["created_worksheets"], len(ROLES))
+        self.assertEqual(result["created_worksheets"], len(ROLES) + 1)
         self.assertEqual(
             {item.title for item in workbook.worksheets()},
             {cell_worksheet_title(ACCOUNT, role, settings.CELL_FORMAT_NAMING_SCHEME)
-             for role in ROLES},
+             for role in ROLES} | {LINKAJA_SHEET_NAME},
         )
+        linkaja_sheet = next(item for item in workbook.worksheets()
+                             if item.title == LINKAJA_SHEET_NAME)
+        self.assertEqual(linkaja_sheet.values, linkaja_cell_header_values())
+        self.assertEqual(linkaja_sheet.column_count, len(linkaja_cell_header_values()[0]))
+        self.assertEqual(linkaja_sheet.frozen_row_count, LINKAJA_CELL_HEADER_ROW_COUNT)
+        self.assertEqual(linkaja_sheet.protected_ranges[0]["editors"]["users"],
+                         ["writer@example.test"])
         self.assertEqual(workbook.shares, [
             ("finance-a@example.test", "user", "writer", False),
             ("finance-b@example.test", "user", "writer", False),
@@ -828,6 +1093,7 @@ class CellSheetTargetTests(unittest.TestCase):
         self.assertEqual(client.create_calls, ["Cell Reports"])
         self.assertEqual(len(workbook.shares), 2)
         self.assertEqual(result["validated_roles"], len(ROLES))
+        self.assertEqual(result["created_worksheets"], len(ROLES) + 1)
 
     def test_ambiguous_duplicate_file_creation_fails_before_tab_provisioning(self):
         client = FakeClient()
@@ -861,7 +1127,7 @@ class CellSheetTargetTests(unittest.TestCase):
         self.assertEqual(
             {sheet.title: sheet.id for sheet in workbook.worksheets()},
             {cell_worksheet_title(ACCOUNT, role, settings.CELL_FORMAT_NAMING_SCHEME): 900 + index
-             for index, role in enumerate(ROLES)},
+             for index, role in enumerate(ROLES)} | {LINKAJA_SHEET_NAME: 1000},
         )
         self.assertNotIn("Sheet1", {sheet.title for sheet in workbook.worksheets()})
 
@@ -873,6 +1139,7 @@ class CellSheetTargetTests(unittest.TestCase):
             )
             for index, role in enumerate(ROLES[:-1])
         ]
+        worksheets.append(_linkaja_source_sheet())
         permissions = [
             {"emailAddress": email, "role": "writer"}
             for email in ("writer@example.test", "finance-a@example.test", "finance-b@example.test")

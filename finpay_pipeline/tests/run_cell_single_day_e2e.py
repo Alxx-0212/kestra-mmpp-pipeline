@@ -22,7 +22,6 @@ ACCOUNT = "412110_B"
 CELL_CODES = ("412111", "412112")
 WORKBOOK_ID = "1OFPQJ4UMU83tXMJDGwN0GW5Zs66AAGnxXYlVNFeWWvg"
 WORKBOOK_TITLE = "Salinan dari Monitoring Finpay & LinkAja"
-LEGACY_WORKBOOK_ID = "1Y_ZtlE-ugE5dFschxUl4OHPHihMgbluTg3g2mid-0FY"
 RUN_SUFFIX = "20261020"
 EVIDENCE_DIRNAME = f"cell_single_day_e2e_{RUN_SUFFIX}"
 FLOW_ID = f"finpay_cell_single_day_e2e_{RUN_SUFFIX}"
@@ -628,7 +627,6 @@ def add_profile_prefix(flow: str, profile: dict) -> str:
     assignment = "\n".join((
         "       from finpay_pipeline.cell_format import settings as _e2e_settings",
         f"       _e2e_settings.CELL_FORMAT_SPREADSHEET_ID = {json.dumps(WORKBOOK_ID)}",
-        f"       _e2e_settings.LEGACY_SPREADSHEET_ID = {json.dumps(LEGACY_WORKBOOK_ID)}",
         f"       _e2e_settings.CELL_FORMAT_WRITER_EMAIL = {json.dumps(profile['writer_email'])}",
         f"       _e2e_settings.CELL_FORMAT_FINANCE_EMAILS = {json.dumps(profile['finance_emails'])}",
         f"       _e2e_settings.CELL_FORMAT_WORKSHEET_IDS = {json.dumps({ACCOUNT: roles}, sort_keys=True)}",
@@ -636,7 +634,7 @@ def add_profile_prefix(flow: str, profile: dict) -> str:
     substitutions = (
         ("id: finpay_cell_day_v1\n", f"id: {FLOW_ID}\n"),
         ("namespace: finance.finpay\n", f"namespace: {NAMESPACE}\n"),
-        ("containerImage: finpay-cell-reporting:2.0", f"containerImage: {FLOW_IMAGE}"),
+        ("containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9", f"containerImage: {FLOW_IMAGE}"),
         ("containerImage: finpay-digipos-cell-scraper:2.0", f"containerImage: {SCRAPER_IMAGE}"),
         ("script: |\n       import os\n       from finpay_pipeline.cell_format import validate_sheet_range",
          "script: |\n" + assignment + "\n       import os\n       from finpay_pipeline.cell_format import validate_sheet_range"),
@@ -647,9 +645,10 @@ def add_profile_prefix(flow: str, profile: dict) -> str:
         if flow.count(old) != 1:
             raise Blocked("source_flow_contract_changed")
         flow = flow.replace(old, new, 1)
-    if flow.count(f"containerImage: {FLOW_IMAGE}") != 4 or flow.count(f"containerImage: {SCRAPER_IMAGE}") != 1:
+    if flow.count(f"containerImage: {FLOW_IMAGE}") != 7 or flow.count(f"containerImage: {SCRAPER_IMAGE}") != 1:
         raise Blocked("isolated_flow_image_profile_invalid")
-    if "triggers:" in flow or "namespace: finance.finpay\n" in flow or "finpay-cell-reporting:2.0" in flow:
+    if ("triggers:" in flow or "namespace: finance.finpay\n" in flow
+            or "finpay-cell-reporting:dev-mandiri-input-20261129-r9" in flow):
         raise Blocked("isolated_flow_contains_unapproved_runtime_settings")
     return flow
 
@@ -1513,7 +1512,7 @@ def purge_secrets() -> None:
 def self_check() -> None:
     assert DATE == "2026-10-01" and CLUSTER == "412110" and ACCOUNT == CLUSTER + "_B"
     assert CELL_CODES == ("412111", "412112")
-    assert WORKBOOK_ID != LEGACY_WORKBOOK_ID and DB_NAME not in SAFE_DATABASE_DENYLIST
+    assert DB_NAME not in SAFE_DATABASE_DENYLIST
     assert column_name(1) == "A" and column_name(26) == "Z" and column_name(27) == "AA"
     assert b64("finpay") == "Zmlu cGF5".replace(" ", "")
     assert digest({"a": 1, "b": 2}) == digest({"b": 2, "a": 1})

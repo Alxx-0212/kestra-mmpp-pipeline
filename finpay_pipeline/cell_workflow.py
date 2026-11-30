@@ -110,9 +110,8 @@ def read_cell_configuration_v2(path, expected_sha256, approved_sha256=None, *, a
     if runtime.get("schema_version") != 2:
         raise ValueError("unsupported cell reporting v2 config")
     workbook = runtime.get("spreadsheet_id")
-    legacy_workbook = runtime.get("legacy_spreadsheet_id")
-    if not isinstance(workbook, str) or not workbook or not isinstance(legacy_workbook, str) or workbook == legacy_workbook:
-        raise ValueError("v2 workbook must be explicit and distinct from v1")
+    if not isinstance(workbook, str) or not workbook:
+        raise ValueError("v2 workbook must be explicit")
     writer_email, finance_emails = runtime.get("writer_email"), runtime.get("finance_emails")
     if not isinstance(writer_email, str) or not writer_email or not isinstance(finance_emails, list) or not finance_emails:
         raise ValueError("v2 writer/Finance editor identities are required")
@@ -511,8 +510,7 @@ def run_cell_reporting_v2(bundle_path, configuration_path, expected_configuratio
     )
     targets = runtime["_worksheet_targets"]
     spreadsheet_id = runtime["spreadsheet_id"]
-    legacy_id = runtime["legacy_spreadsheet_id"]
-    validate_output_targets(spreadsheet_id, legacy_id, configs, targets)
+    validate_output_targets(spreadsheet_id, configs, targets)
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     result = {"schema_version": 2, "report_date": manifest["report_date"],

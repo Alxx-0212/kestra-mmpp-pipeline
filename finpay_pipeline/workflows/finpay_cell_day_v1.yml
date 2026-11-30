@@ -6,11 +6,11 @@ concurrency:
   behavior: QUEUE
 
 variables:
-  cell_reporting_network: "kestra-mmpp-local-20261020_mmpp-finance-network"
+  cell_reporting_network: "mmpp-finpay-range-test-20261126_mmpp-finance-network"
   cell_spreadsheet_id: ""
   cell_spreadsheet_name: "{{ secret('FINPAY_CELL_SPREADSHEET_NAME') }}"
-  legacy_spreadsheet_id: "{{ secret('FINPAY_LEGACY_SPREADSHEET_ID') }}"
   cell_worksheet_ids_json: ""
+  cell_finance_emails: "{{ secret('FINPAY_CELL_FINANCE_EMAILS') }}"
 
 inputs:
   - id: report_date
@@ -40,18 +40,18 @@ inputs:
   - id: cell_spreadsheet_name
     type: STRING
     defaults: "{{ vars.cell_spreadsheet_name }}"
-  - id: legacy_spreadsheet_id
-    type: STRING
-    defaults: "{{ vars.legacy_spreadsheet_id }}"
   - id: cell_worksheet_ids_json
     type: STRING
     defaults: "{{ vars.cell_worksheet_ids_json }}"
+  - id: cell_finance_emails
+    type: STRING
+    defaults: "{{ vars.cell_finance_emails }}"
 
 tasks:
   - id: validate_cell_sheet_targets
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-cell-reporting:dev-cell-range-20261115
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: "{{ inputs.cell_reporting_network }}"
@@ -67,9 +67,8 @@ tasks:
       CLUSTER_ID: "{{ inputs.cluster_id }}"
       CELL_FORMAT_SPREADSHEET_ID: "{{ inputs.cell_spreadsheet_id }}"
       CELL_FORMAT_SPREADSHEET_NAME: "{{ inputs.cell_spreadsheet_name }}"
-      CELL_FORMAT_LEGACY_SPREADSHEET_ID: "{{ inputs.legacy_spreadsheet_id }}"
       CELL_FORMAT_WRITER_EMAIL: "{{ secret('FINPAY_CELL_WRITER_EMAIL') }}"
-      CELL_FORMAT_FINANCE_EMAILS: "{{ secret('FINPAY_CELL_FINANCE_EMAILS') }}"
+      CELL_FORMAT_FINANCE_EMAILS: "{{ inputs.cell_finance_emails }}"
       CELL_FORMAT_WORKSHEET_IDS: "{{ inputs.cell_worksheet_ids_json }}"
       GCP_SA_KEY: "{{ secret('GCP_SA_KEY') }}"
     script: |
@@ -93,7 +92,7 @@ tasks:
   - id: preflight_cell_database
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-cell-reporting:dev-cell-range-20261115
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: "{{ inputs.cell_reporting_network }}"
@@ -126,7 +125,7 @@ tasks:
   - id: acquire_cell_cluster_day
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-digipos-cell-scraper:dedupe-xlsx-20261125-r1
+    containerImage: finpay-digipos-cell-scraper:dev-linkaja-cell-20261126
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: host
@@ -178,7 +177,7 @@ tasks:
   - id: preprocess_cell_cluster_day
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-cell-reporting:dev-cell-range-20261115
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: "{{ inputs.cell_reporting_network }}"
@@ -214,7 +213,7 @@ tasks:
   - id: persist_cell_sources_and_calculations
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-cell-reporting:dev-cell-range-20261115
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: "{{ inputs.cell_reporting_network }}"
@@ -256,7 +255,7 @@ tasks:
   - id: publish_cell_four_tabs
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-cell-reporting:dev-cell-range-20261115
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: "{{ inputs.cell_reporting_network }}"
@@ -278,9 +277,8 @@ tasks:
       GCP_SA_KEY: "{{ secret('GCP_SA_KEY') }}"
       CELL_FORMAT_SPREADSHEET_ID: "{{ inputs.cell_spreadsheet_id }}"
       CELL_FORMAT_SPREADSHEET_NAME: "{{ inputs.cell_spreadsheet_name }}"
-      CELL_FORMAT_LEGACY_SPREADSHEET_ID: "{{ inputs.legacy_spreadsheet_id }}"
       CELL_FORMAT_WRITER_EMAIL: "{{ secret('FINPAY_CELL_WRITER_EMAIL') }}"
-      CELL_FORMAT_FINANCE_EMAILS: "{{ secret('FINPAY_CELL_FINANCE_EMAILS') }}"
+      CELL_FORMAT_FINANCE_EMAILS: "{{ inputs.cell_finance_emails }}"
       CELL_FORMAT_WORKSHEET_IDS: "{{ inputs.cell_worksheet_ids_json }}"
     script: |
       import json
@@ -297,14 +295,68 @@ tasks:
               credentials_info=decode_cell_google_credentials(os.environ["GCP_SA_KEY"]),
           )
       except Exception as exc:
-          raise RuntimeError("Cell Sheet publication failed: " + json.dumps(safe_cell_sheet_error(exc), sort_keys=True)) from None
-      Kestra.outputs(result)
+          diagnostics = safe_cell_sheet_error(exc, publication=True)
+          if diagnostics.get("retryable_prewrite"):
+              raise RuntimeError(
+                  "Cell Sheet publication retryable before mutation: "
+                  + json.dumps(diagnostics, sort_keys=True)
+              ) from None
+          Kestra.outputs({
+              "publication_status": "FAILED",
+              "failure_phase": diagnostics.get("setup_phase", "preflight"),
+              "failure_code": diagnostics.get("safe_reason", "non_retryable_failure"),
+              "failure_role": diagnostics.get("role", ""),
+              "failure_report_date": diagnostics.get("report_date", ""),
+              "failure_write_attempted": diagnostics.get("write_attempted", False),
+              "failure_types": ",".join(diagnostics.get("error_types", [])),
+              "failure_http_status": diagnostics.get("http_status", ""),
+              "failure_api_reason": diagnostics.get("api_reason", ""),
+          })
+      else:
+          result["publication_status"] = "SUCCESS"
+          Kestra.outputs(result)
+
+  - id: verify_cell_publication_outcome
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: "{{ inputs.cell_reporting_network }}"
+    timeout: PT1M
+    runIf: "{{ inputs.dry_run == false and inputs.write_gsheet }}"
+    env:
+      PUBLICATION_STATUS: "{{ outputs.publish_cell_four_tabs.vars.publication_status }}"
+      FAILURE_PHASE: "{{ outputs.publish_cell_four_tabs.vars.failure_phase ?? '' }}"
+      FAILURE_CODE: "{{ outputs.publish_cell_four_tabs.vars.failure_code ?? '' }}"
+      FAILURE_ROLE: "{{ outputs.publish_cell_four_tabs.vars.failure_role ?? '' }}"
+      FAILURE_REPORT_DATE: "{{ outputs.publish_cell_four_tabs.vars.failure_report_date ?? '' }}"
+      FAILURE_WRITE_ATTEMPTED: "{{ outputs.publish_cell_four_tabs.vars.failure_write_attempted ?? false }}"
+      FAILURE_TYPES: "{{ outputs.publish_cell_four_tabs.vars.failure_types ?? '' }}"
+    script: |
+      import os
+      from kestra import Kestra
+
+      if os.environ.get("PUBLICATION_STATUS") != "SUCCESS":
+          details = [
+              os.environ.get("FAILURE_PHASE", ""),
+              os.environ.get("FAILURE_CODE", ""),
+              os.environ.get("FAILURE_ROLE", ""),
+              os.environ.get("FAILURE_REPORT_DATE", ""),
+              os.environ.get("FAILURE_WRITE_ATTEMPTED", ""),
+              os.environ.get("FAILURE_TYPES", ""),
+          ]
+          details = [value for value in details if value and value != "null"]
+          raise RuntimeError(
+              "Cell Sheet publication stopped; inspect safe failure fields: " + "/".join(details)
+          )
+      Kestra.outputs({"publication_status": "VERIFIED"})
 
 afterExecution:
   - id: notify_cell_result_telegram
     type: io.kestra.plugin.scripts.python.Script
     logLevel: INFO
-    containerImage: finpay-cell-reporting:dev-cell-range-20261115
+    containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: "{{ inputs.cell_reporting_network }}"

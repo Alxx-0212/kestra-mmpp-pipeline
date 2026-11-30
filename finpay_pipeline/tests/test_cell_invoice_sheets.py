@@ -6,7 +6,11 @@ from finpay_pipeline.cell_contracts import fingerprint
 from finpay_pipeline.cell_publication import CellWorksheetTarget, _invoice_spacer_ranges
 from finpay_pipeline.cell_publication_v2 import _date_format_requests, bind_cell_style_contract
 from finpay_pipeline.cell_invoice_sheets import (
-    INVOICE_COLORS, SALES_FEE_LABEL, build_cell_invoice_matrix, invoice_format_requests,
+    INVOICE_COLORS, LINKAJA_EXPECTED_FEE_HEADER, LINKAJA_EXPECTED_FEE_LABEL,
+    LINKAJA_IN_CLUSTER_FEE_HEADER, LINKAJA_IN_CLUSTER_FEE_LABEL,
+    LINKAJA_SHEET_NAME, SALES_FEE_LABEL, build_cell_invoice_matrix,
+    invoice_format_requests, linkaja_cell_header_merge_ranges,
+    linkaja_cell_header_values, validate_linkaja_cell_headers,
 )
 
 
@@ -41,21 +45,58 @@ class CellInvoiceSheetTests(unittest.TestCase):
     def index(matrix, label):
         return next(i for i, row in enumerate(matrix["values"]) if row[1] == label)
 
-    def test_invoice_is_finpay_only_and_has_cash_sellthru_accounting(self):
+    def test_linkaja_source_headers_use_the_wide_cell_layout(self):
+        headers = linkaja_cell_header_values()
+        self.assertEqual(len(headers), 3)
+        self.assertEqual(len(headers[0]), 44)
+        self.assertEqual(headers[0][0], "BOLMONG - 422040")
+        self.assertEqual(headers[1][1], "CELL 422041")
+        self.assertEqual(headers[2][1:3], [LINKAJA_EXPECTED_FEE_HEADER,
+                                           LINKAJA_IN_CLUSTER_FEE_HEADER])
+        self.assertEqual(headers[0][7], "KOTAMOBAGU - 422140")
+        self.assertEqual(headers[0][39], "PKY - 412110")
+        self.assertEqual(headers[1][40], "CELL 412111")
+        self.assertTrue(validate_linkaja_cell_headers(headers))
+        self.assertEqual(LINKAJA_SHEET_NAME, "LinkAja")
+        self.assertEqual(len(linkaja_cell_header_merge_ranges()), 26)
+
+    def test_invoice_has_per_cell_linkaja_formulas_in_cash_in_section(self):
         matrix = build_cell_invoice_matrix(self.config, self.facts("2026-10-01", first_qris=[
             {"Disbursement Date": "04/06/2026", "Kredit": 15}]))
         labels = [row[1] for row in matrix["values"]]
         for label in ("CASH IN - NGRS", "NGRS", "Recharge Fee", "SELLTHRU", "ST",
-                      "BIAYA FEE ST", SALES_FEE_LABEL, "ACCOUNTING", "QRISDUWIT",
+                      "BIAYA FEE ST", SALES_FEE_LABEL, LINKAJA_EXPECTED_FEE_LABEL,
+                      LINKAJA_IN_CLUSTER_FEE_LABEL, "ACCOUNTING", "QRISDUWIT",
                       "QRISDUWIT - 04/06/2026"):
             self.assertIn(label, labels)
         hold_index = self.index(matrix, SALES_FEE_LABEL)
         for panel in matrix["panels"]:
             start = panel["start_column"] - 1
             self.assertEqual(matrix["values"][hold_index][start + 2:start + 4], [0, 0])
-        self.assertFalse(any("LINKAJA" in value for row in matrix["values"] for value in row if isinstance(value, str)))
-        self.assertEqual(matrix["scope_note"],
-                         "FinPay-only invoice; LinkAja fees and separate LinkAja workflow are excluded.")
+            code = panel["cell_code"]
+            expected_index = self.index(matrix, LINKAJA_EXPECTED_FEE_LABEL)
+            in_cluster_index = self.index(matrix, LINKAJA_IN_CLUSTER_FEE_LABEL)
+            metric_column = (
+                "INDEX('LinkAja'!$A:$ZZ,0,MATCH(\"CELL " + code
+                + "\",'LinkAja'!$2:$2,0))"
+            )
+            expected_formula = (
+                "=IFERROR(SUMIF(INDEX('LinkAja'!$A:$ZZ,0,MATCH(\"PKY - 412110\","
+                "'LinkAja'!$1:$1,0)),TEXT(DATE(2026,10,1),\"dd/mm/yyyy\"),"
+                f"{metric_column}),0)"
+            )
+            in_cluster_column = metric_column.replace("$2:$2,0))", "$2:$2,0)+1)")
+            in_cluster_formula = expected_formula.replace(metric_column, in_cluster_column)
+            self.assertEqual(matrix["values"][expected_index][start + 2:start + 4],
+                             ["", expected_formula])
+            self.assertEqual(matrix["values"][in_cluster_index][start + 2:start + 4],
+                             ["", in_cluster_formula])
+        self.assertLess(self.index(matrix, LINKAJA_EXPECTED_FEE_LABEL),
+                        self.index(matrix, "QRISDUWIT"))
+        self.assertEqual(
+            matrix["scope_note"],
+            "LinkAja fees are static values in the separate cell-layout workflow; invoice values resolve the matching cell columns by header.",
+        )
 
     def test_invoice_panels_have_four_columns_and_spacers_for_two_or_three_cells(self):
         two = build_cell_invoice_matrix(self.config, self.facts("2026-10-01"))
