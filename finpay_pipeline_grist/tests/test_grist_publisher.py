@@ -269,7 +269,7 @@ class GristMatrixTests(unittest.TestCase):
             target = Path(scratch)
             for name in ("classification.py", "cell_calculation.py"):
                 shutil.copyfile(repo / "finpay_pipeline" / name, target / name)
-            self.assertTrue(apply_source_overlay(target))
+            self.assertFalse(apply_source_overlay(target))
             classification = (target / "classification.py").read_text(encoding="utf-8")
             calculation = (target / "cell_calculation.py").read_text(encoding="utf-8")
             self.assertIn("allow_unknown_disbursement_remarks: bool = False", classification)

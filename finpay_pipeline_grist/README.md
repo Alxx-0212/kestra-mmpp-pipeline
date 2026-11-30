@@ -2,7 +2,7 @@
 
 Separate Kestra entry points for the FinPay cell-format acquire, persist, and publish workflow. Acquisition, calculations, persistence, and report matrices are imported from `finpay_pipeline`; only target validation, publication, and destination notifications are Grist-specific.
 
-The requested repository `main` checkout is one commit behind the active cell worktree. The Grist image applies the active worktree's DISBURSEMENT remark-policy change to its private runtime copy at build time. The overlay is exact-match and idempotent; it fails the image build if the expected source context has changed. It never edits the repository's existing `finpay_pipeline` files.
+The Grist image runs an exact-match, idempotent overlay for the cell DISBURSEMENT remark policy against its private runtime copy at build time. If the copied FinPay source already has the current policy, the overlay leaves it unchanged; it fails the image build on an unknown or mixed source context. It never edits the repository's existing `finpay_pipeline` files.
 
 ## Destination
 

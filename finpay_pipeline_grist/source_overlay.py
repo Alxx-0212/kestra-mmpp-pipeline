@@ -52,7 +52,8 @@ REPLACEMENTS = {
             "    )",
             "    unknown_unusual_df, unknown_excluded_indices = (\n"
             "        _collect_unknown_transaction_or_remark_unusual_transactions(\n"
-            "            df, allow_unknown_disbursement_remarks=allow_unknown_disbursement_remarks,\n"
+            "            df,\n"
+            "            allow_unknown_disbursement_remarks=allow_unknown_disbursement_remarks,\n"
             "        )\n"
             "    )",
         ),
@@ -72,7 +73,8 @@ REPLACEMENTS = {
             "    )",
             "    unusual_df, all_excluded_indices, categorized_counts = (\n"
             "        _collect_validation_unusual_transactions(\n"
-            "            result, allow_unknown_disbursement_remarks=allow_unknown_disbursement_remarks,\n"
+            "            result,\n"
+            "            allow_unknown_disbursement_remarks=allow_unknown_disbursement_remarks,\n"
             "        )\n"
             "    )",
         ),
