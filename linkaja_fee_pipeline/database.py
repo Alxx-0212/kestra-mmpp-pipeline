@@ -41,6 +41,7 @@ from .sql import (
     DELETE_MONTH_SNAPSHOT_STATEMENT,
     EXPAND_IMPACTED_IDS_STATEMENT,
     FEE_SUMMARY_STATEMENT,
+    INSERT_DAILY_FEE_RECONCILIATIONS_STATEMENT,
     INSERT_MONTHLY_STAGE_STATEMENT,
     LOAD_COUNTS_STATEMENT,
     MONTHLY_DAILY_RAW_STATEMENT,
@@ -256,18 +257,21 @@ def _cell_fee_rows(query_rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
     return rows
 
 
-def _validate_cell_fee_reconciliation(
+def _cell_fee_reconciliation_rows(
     fee_rows: list[dict[str, Any]],
     cell_fee_rows: list[dict[str, Any]],
     *,
+    load_id: str,
     require_cell_rows: bool = False,
-) -> None:
+) -> list[dict[str, Any]]:
+    cell_rows_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
     cell_totals: dict[tuple[str, str], dict[str, Decimal]] = {}
     for row in cell_fee_rows:
         key = (
             str(row[CLUSTER_ID_HEADER]),
             str(row[REPORT_DATE_HEADER]),
         )
+        cell_rows_by_key.setdefault(key, []).append(row)
         totals = cell_totals.setdefault(key, {
             EXPECTED_FEE_HEADER: Decimal(0),
             IN_CLUSTER_FEE_HEADER: Decimal(0),
@@ -275,44 +279,73 @@ def _validate_cell_fee_reconciliation(
         for header in (EXPECTED_FEE_HEADER, IN_CLUSTER_FEE_HEADER):
             totals[header] += Decimal(str(row.get(header) or 0))
 
-    if require_cell_rows and not cell_totals:
-        raise ValueError(
-            "LinkAja cell hierarchy was detected but no cell fee rows were produced"
-        )
-
-    cluster_keys = set()
+    cluster_rows_by_key = {}
     for row in fee_rows:
         key = (
             str(row[CLUSTER_ID_HEADER]),
             str(row[REPORT_DATE_HEADER]),
         )
-        cluster_keys.add(key)
-        if key not in cell_totals:
-            continue
-        for header in (EXPECTED_FEE_HEADER, IN_CLUSTER_FEE_HEADER):
-            cluster_total = Decimal(str(row.get(header) or 0))
-            if cell_totals[key][header] != cluster_total:
-                raise ValueError(
-                    "LinkAja cell fees do not reconcile to the cluster total "
-                    f"for cluster {key[0]} on {key[1]} ({header})"
-                )
+        cluster_rows_by_key[key] = row
 
+    if not require_cell_rows and not cell_fee_rows:
+        return []
+
+    cluster_keys = set(cluster_rows_by_key)
+    cell_keys = set(cell_totals)
+    if require_cell_rows and not cell_keys:
+        raise ValueError(
+            "LinkAja cell hierarchy was detected but no cell fee rows were produced"
+        )
     if require_cell_rows:
-        missing_cell_dates = cluster_keys - set(cell_totals)
+        missing_cell_dates = cluster_keys - cell_keys
         if missing_cell_dates:
             cluster_id, report_date = sorted(missing_cell_dates)[0]
             raise ValueError(
                 "LinkAja cell hierarchy was detected but no cell fee rows were "
                 f"produced for cluster {cluster_id} on {report_date}"
             )
-
-    orphaned_cell_dates = set(cell_totals) - cluster_keys
+    orphaned_cell_dates = cell_keys - cluster_keys
     if orphaned_cell_dates:
         cluster_id, report_date = sorted(orphaned_cell_dates)[0]
         raise ValueError(
             "LinkAja cell fee rows have no cluster summary "
             f"for cluster {cluster_id} on {report_date}"
         )
+
+    reconciliation_rows = []
+    keys = sorted(cluster_keys & cell_keys)
+    for key in keys:
+        cluster_row = cluster_rows_by_key.get(key)
+        cell_rows = cell_rows_by_key.get(key, [])
+        totals = cell_totals.get(key, {})
+        for header, fee_metric in (
+            (EXPECTED_FEE_HEADER, "EXPECTED_RECHARGE_OUT"),
+            (IN_CLUSTER_FEE_HEADER, "DIGIPOS_B2B_TRANSFER_IN"),
+        ):
+            cluster_total = Decimal(
+                str((cluster_row or {}).get(header) or 0)
+            )
+            cell_total = totals.get(header, Decimal(0))
+            metric_reason = (
+                "TOTAL_MISMATCH" if cell_total != cluster_total else None
+            )
+            status = "UNRECONCILED" if metric_reason else "RECONCILED"
+            reconciliation_rows.append({
+                "load_id": load_id,
+                "cluster_id": key[0],
+                "report_date": datetime.strptime(key[1], "%d/%m/%Y").date(),
+                "fee_metric": fee_metric,
+                "cluster_total": cluster_total,
+                "cell_total": cell_total,
+                "difference": cell_total - cluster_total,
+                "status": status,
+                "reason_code": metric_reason,
+                "cell_count": len({
+                    str(row[CELL_ID_HEADER]) for row in cell_rows
+                }),
+            })
+
+    return reconciliation_rows
 
 
 def _optional_number(value: Any) -> int | float | None:
@@ -521,15 +554,22 @@ def persist_linkaja_normalized_csv(
                 fee_rows = _fee_rows(cursor.fetchall())
                 cursor.execute(CELL_FEE_SUMMARY_STATEMENT, summary_params)
                 cell_fee_rows = _cell_fee_rows(cursor.fetchall())
-                _validate_cell_fee_reconciliation(
+                reconciliation_rows = _cell_fee_reconciliation_rows(
                     fee_rows,
                     cell_fee_rows,
+                    load_id=load_id,
                     require_cell_rows=cell_format_detected,
                 )
+                if reconciliation_rows:
+                    cursor.executemany(
+                        INSERT_DAILY_FEE_RECONCILIATIONS_STATEMENT,
+                        reconciliation_rows,
+                    )
             else:
                 detail_rows = []
                 fee_rows = []
                 cell_fee_rows = []
+                reconciliation_rows = []
 
         connection.commit()
 
@@ -550,6 +590,16 @@ def persist_linkaja_normalized_csv(
         "transaction_rows": int(transaction_rows or 0),
         "fee_rows": fee_rows,
         "cell_fee_rows": cell_fee_rows,
+        "reconciliation_rows": [
+            {
+                **row,
+                "report_date": _date_text(row["report_date"]),
+                "cluster_total": _number(row["cluster_total"]),
+                "cell_total": _number(row["cell_total"]),
+                "difference": _number(row["difference"]),
+            }
+            for row in reconciliation_rows
+        ],
         "detail_rows": detail_rows,
     }
 

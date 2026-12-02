@@ -479,6 +479,42 @@ ON CONFLICT DO NOTHING
 """
 
 
+INSERT_DAILY_FEE_RECONCILIATIONS_STATEMENT = """
+INSERT INTO linkaja_daily_fee_reconciliations (
+    load_id,
+    cluster_id,
+    report_date,
+    fee_metric,
+    cluster_total,
+    cell_total,
+    difference,
+    status,
+    reason_code,
+    cell_count
+)
+VALUES (
+    %(load_id)s,
+    %(cluster_id)s,
+    %(report_date)s,
+    %(fee_metric)s,
+    %(cluster_total)s,
+    %(cell_total)s,
+    %(difference)s,
+    %(status)s,
+    %(reason_code)s,
+    %(cell_count)s
+)
+ON CONFLICT (load_id, cluster_id, report_date, fee_metric) DO UPDATE SET
+    cluster_total = EXCLUDED.cluster_total,
+    cell_total = EXCLUDED.cell_total,
+    difference = EXCLUDED.difference,
+    status = EXCLUDED.status,
+    reason_code = EXCLUDED.reason_code,
+    cell_count = EXCLUDED.cell_count,
+    recorded_at = CURRENT_TIMESTAMP
+"""
+
+
 AFFECTED_DATES_STATEMENT = """
 SELECT report_date
 FROM linkaja_affected_dates

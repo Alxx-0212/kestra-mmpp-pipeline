@@ -28,6 +28,10 @@ persistence, and the published monthly snapshot remain the production path.
   simulate a current-version flag. Historical versions remain retained for
   audit/backfill analysis.
 - Keep Digipos eligibility, PPOB fees, missing-fee nulls, and `signed_amount` definitions from the README unchanged.
+- A cell-versus-cluster fee-total mismatch is non-blocking: persist its totals,
+  difference, and `UNRECONCILED` status in `linkaja_daily_fee_reconciliations`.
+  Keep the Google Sheet values/layout unchanged. Structural transaction and
+  cell-mapping failures remain blocking.
 - Keep unresolved reversals as unusual data; never infer them from amount/date/outlet.
 - Never edit an applied migration. Add the next migration and document rollback.
 - Before a historical backfill, preserve all source loads and process source
@@ -71,11 +75,13 @@ The PostgreSQL integration tests require a dedicated disposable
 ## Production Database Configuration
 
 The target architecture is one shared PostgreSQL instance with a separate
-`linkaja` database. Production source inspection found the active LinkAja
-workflows still use `FINPAY_DB_*`; a sanitized secret-name check resolved
-`FINPAY_DB_NAME` to `finpay`. The live database catalog and LinkAja relation
-locations were not verified. The current worktree's `LINKAJA_DB_*` wiring is a
-cutover change, not evidence that production has already moved.
+`linkaja` database. On 2026-12-01, the production workflow source read from the
+host referenced `LINKAJA_DB_*`; a sanitized environment check found the required
+secret names and a database-name value matching `linkaja`. Secret values, the
+registered Kestra revision, live catalog/schema version, and pipeline-role
+privileges were not inspected. The 2026-12-01 run reached the cell-fee
+reconciliation calculation, but that does not establish that the new
+reconciliation migration is deployed.
 
 ### Database Provisioning
 
@@ -97,10 +103,11 @@ Production LinkAja workflows require these Kestra secrets (namespace `finance.li
 - `LINKAJA_DB_PASSWORD`
 
 The Compose environment secret provider resolves these from base64
-`SECRET_LINKAJA_DB_*` entries in protected `.env_encoded`. The inspected
-production file had no `SECRET_LINKAJA_DB_NAME` entry, so the current worktree
-flow is not deployable there until the LinkAja secrets are provisioned. Never
-commit `.env_encoded` or real secret values.
+`SECRET_LINKAJA_DB_*` entries in protected `.env_encoded`. A sanitized
+production check on 2026-12-01 found all required secret names and a database
+name matching `linkaja`; secret values were not printed. This does not verify
+database connectivity, role privileges, the registered Kestra revision, or the
+live schema version. Never commit `.env_encoded` or real secret values.
 
 The DSN helper defaults to the `LINKAJA_DB_` prefix:
 ```python
@@ -110,13 +117,15 @@ dsn = linkaja_postgres_dsn_from_env()  # uses LINKAJA_DB_*
 
 ### Cutover from FinPay Database
 
-The active production source points LinkAja at `finpay`, but the live catalog
-and row counts were not verified. The current requested rollout is schema-only:
-existing LinkAja history, if present in `finpay`, remains there and the new
-`linkaja` database starts at cutover. State this history boundary explicitly.
-If continuity requirements change, stop and obtain approval for a backup and
-tested transfer/replay plan. The former wildcard `pg_dump | psql` example was
-removed because it was not validated against production dependencies/ownership.
+The latest production workflow source read on 2026-12-01 references
+`LINKAJA_DB_*`, but the registered Kestra revision and live database catalog
+were not queried. A production daily execution reached the cell-fee
+reconciliation guard and failed before its persistence transaction committed.
+The new migration and non-blocking reconciliation behavior in this worktree
+have not been deployed. If LinkAja history may still reside in `finpay`, keep
+that history boundary explicit; any continuity transfer requires a separately
+reviewed backup and replay plan. The former wildcard `pg_dump | psql` example
+was removed because it was not validated against production dependencies/ownership.
 
 After a reviewed transfer (or an explicit fresh-start decision), provision and
 verify the `linkaja` target, configure `LINKAJA_DB_*` Kestra secrets, deploy

@@ -29,7 +29,7 @@ from linkaja_fee_pipeline.database import (
     MEASURE_SOURCE_FEE_HEADER,
     MEASURE_SOURCE_FEE_MISSING_COUNT_HEADER,
     MEASURE_UNRESOLVED_COUNT_HEADER,
-    _validate_cell_fee_reconciliation,
+    _cell_fee_reconciliation_rows,
 )
 from linkaja_fee_pipeline.sheets import matching_date_cluster_rows
 from linkaja_fee_pipeline.sheets import (
@@ -1830,26 +1830,60 @@ class LinkAjaFeePipelineTest(unittest.TestCase):
         self.assertTrue(any(item["startRowIndex"] == 0 and item["endRowIndex"] == 1 for item in merges))
         self.assertTrue(any(item["startRowIndex"] == 1 and item["endRowIndex"] == 2 for item in merges))
 
-    def test_cell_fee_rows_must_reconcile_to_cluster_total(self):
+    def test_cell_fee_mismatch_is_recorded_without_blocking(self):
         cluster_rows = [{
-            REPORT_DATE_HEADER: "17/11/2026",
-            CLUSTER_ID_HEADER: "422220",
-            EXPECTED_FEE_HEADER: 96_400,
-            IN_CLUSTER_FEE_HEADER: 18_280,
+            REPORT_DATE_HEADER: "24/10/2026",
+            CLUSTER_ID_HEADER: "422180",
+            EXPECTED_FEE_HEADER: 0,
+            IN_CLUSTER_FEE_HEADER: 20,
         }]
         cell_rows = [
-            {CLUSTER_ID_HEADER: "422220", REPORT_DATE_HEADER: "17/11/2026",
-             EXPECTED_FEE_HEADER: 75_000, IN_CLUSTER_FEE_HEADER: 15_020},
-            {CLUSTER_ID_HEADER: "422220", REPORT_DATE_HEADER: "17/11/2026",
-             EXPECTED_FEE_HEADER: 21_400, IN_CLUSTER_FEE_HEADER: 3_260},
+            {
+                CLUSTER_ID_HEADER: "422180",
+                REPORT_DATE_HEADER: "24/10/2026",
+                CELL_ID_HEADER: "422181",
+                EXPECTED_FEE_HEADER: 0,
+                IN_CLUSTER_FEE_HEADER: 0,
+            },
         ]
 
-        _validate_cell_fee_reconciliation(cluster_rows, cell_rows)
-        cell_rows[1][EXPECTED_FEE_HEADER] = 21_399
-        with self.assertRaisesRegex(ValueError, "do not reconcile"):
-            _validate_cell_fee_reconciliation(cluster_rows, cell_rows)
+        reconciliations = _cell_fee_reconciliation_rows(
+            cluster_rows,
+            cell_rows,
+            load_id="synthetic-mismatch",
+            require_cell_rows=True,
+        )
+
+        by_metric = {row["fee_metric"]: row for row in reconciliations}
+        self.assertEqual(by_metric["EXPECTED_RECHARGE_OUT"]["status"], "RECONCILED")
+        self.assertEqual(
+            by_metric["DIGIPOS_B2B_TRANSFER_IN"]["status"],
+            "UNRECONCILED",
+        )
+        self.assertEqual(
+            by_metric["DIGIPOS_B2B_TRANSFER_IN"]["cluster_total"],
+            20,
+        )
+        self.assertEqual(
+            by_metric["DIGIPOS_B2B_TRANSFER_IN"]["cell_total"],
+            0,
+        )
+        self.assertEqual(
+            by_metric["DIGIPOS_B2B_TRANSFER_IN"]["difference"],
+            -20,
+        )
+        self.assertEqual(
+            by_metric["DIGIPOS_B2B_TRANSFER_IN"]["reason_code"],
+            "TOTAL_MISMATCH",
+        )
+
         with self.assertRaisesRegex(ValueError, "no cell fee rows"):
-            _validate_cell_fee_reconciliation([], [], require_cell_rows=True)
+            _cell_fee_reconciliation_rows(
+                cluster_rows,
+                [],
+                load_id="missing-cells",
+                require_cell_rows=True,
+            )
 
     def test_legacy_cluster_rows_keep_their_ids_without_total_fee_columns(self):
         cluster_row = {
