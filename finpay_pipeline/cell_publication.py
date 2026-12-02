@@ -1065,6 +1065,20 @@ def _grid_ranges_intersect(left, right, grid):
     )
 
 
+def _protection_range_within_rows(area, sheet_id, row_span, grid):
+    if row_span is None or not isinstance(area, dict) or area.get("sheetId") != sheet_id:
+        return False
+    start, end = row_span
+    area_start = area.get("startRowIndex", 0)
+    area_end = area.get("endRowIndex", grid.get("rowCount"))
+    if type(area_start) is not int or type(area_end) is not int:
+        raise ValueError("managed input protection has unbounded row coordinates")
+    overlaps = area_start < end and start < area_end
+    if overlaps and (area_start < start or area_end > end):
+        raise ValueError("managed input protection crosses the replaced date block")
+    return overlaps
+
+
 def _spreadsheet_implicit_owner_emails(spreadsheet, spreadsheet_id):
     test_owners = getattr(spreadsheet, "implicit_owner_emails", None)
     if test_owners is not None:
@@ -1088,12 +1102,22 @@ def _spreadsheet_implicit_owner_emails(spreadsheet, spreadsheet_id):
 
 
 def _managed_sheet_protection_requests(target, metadata, editable_ranges, *,
-                                       has_publication_marker=False):
+                                       has_publication_marker=False, date_input_ranges=None,
+                                       replace_rows=None, row_mutations=(),
+                                       implicit_owner_emails=()):
     writer = getattr(target, "writer_email", None)
     if not writer:
         raise ValueError("an explicit Sheet writer is required for computed tabs")
+    date_scoped = date_input_ranges is not None
+    date_input_ranges = list(date_input_ranges or [])
+    if date_scoped and replace_rows is not None:
+        if (not isinstance(replace_rows, (tuple, list)) or len(replace_rows) != 2
+                or any(type(index) is not int for index in replace_rows)
+                or replace_rows[0] >= replace_rows[1]):
+            raise ValueError("replacement date row span is invalid")
     sheet_id = target.worksheet_id
     protections = metadata.get("protectedRanges", [])
+    grid = metadata.get("properties", {}).get("gridProperties", {})
     computed = [item for item in protections
                 if item.get("description") == MANAGED_PREFIX + "COMPUTED"]
     legacy_summary = (
@@ -1101,16 +1125,28 @@ def _managed_sheet_protection_requests(target, metadata, editable_ranges, *,
          if item.get("description") == "FinPay protected summary sheet"]
         if target.role == "summary" else []
     )
-    grid = metadata.get("properties", {}).get("gridProperties", {})
     legacy_full = [item for item in legacy_summary
                    if _is_full_sheet_range(item.get("range"), sheet_id, grid)]
     if legacy_summary and len(legacy_full) != len(legacy_summary):
         raise ValueError("legacy Summary protection is not a full-sheet range")
+    if date_scoped and (
+        len(computed) > 1 or len(legacy_full) > 1 or (computed and legacy_full)
+    ):
+        raise ValueError("multiple managed full-sheet protections exist")
 
     retained = computed[0] if computed else (legacy_full[0] if legacy_full else None)
     retained_id = retained.get("protectedRangeId") if retained else None
     if retained is not None and type(retained_id) is not int:
         raise ValueError("managed protection has no stable range ID")
+    if date_scoped and target.role != "summary" and any(
+        item.get("description") == MANAGED_PREFIX + "BANK INPUT" for item in protections
+    ):
+        raise ValueError("per-cell Finance input protection exists outside Summary")
+    if date_scoped:
+        _validate_untouched_date_protections(
+            target, metadata, retained, editable_ranges, date_input_ranges,
+            replace_rows, row_mutations, implicit_owner_emails,
+        )
 
     delete = []
     for item in protections:
@@ -1122,14 +1158,30 @@ def _managed_sheet_protection_requests(target, metadata, editable_ranges, *,
             and description.startswith("FinPay protected MANDIRI input row ")
         )
         duplicate_computed = (
-            description == MANAGED_PREFIX + "COMPUTED"
+            not date_scoped
+            and description == MANAGED_PREFIX + "COMPUTED"
             and item.get("protectedRangeId") != retained_id
         )
         duplicate_legacy = (
-            description == "FinPay protected summary sheet"
+            not date_scoped
+            and description == "FinPay protected summary sheet"
             and item.get("protectedRangeId") != retained_id
         )
-        if is_input or is_guard or is_legacy_input or duplicate_computed or duplicate_legacy:
+        replace_input = is_input and (
+            not date_scoped
+            or (target.role == "summary" and replace_rows is not None
+                and _protection_range_within_rows(
+                    item.get("range"), sheet_id, replace_rows, grid,
+                ))
+        )
+        replace_legacy_input = is_legacy_input and (
+            not date_scoped
+            or (replace_rows is not None and _protection_range_within_rows(
+                item.get("range"), sheet_id, replace_rows, grid,
+            ))
+        )
+        if (replace_input or is_guard or replace_legacy_input
+                or duplicate_computed or duplicate_legacy):
             delete.append(item)
 
     recognized_ids = {
@@ -1142,7 +1194,6 @@ def _managed_sheet_protection_requests(target, metadata, editable_ranges, *,
                 or item.get("description", "").startswith("FinPay protected MANDIRI input row ")
             )))
     }
-    grid = metadata.get("properties", {}).get("gridProperties", {})
     for item in protections:
         if item.get("protectedRangeId") in recognized_ids:
             continue
@@ -1167,14 +1218,24 @@ def _managed_sheet_protection_requests(target, metadata, editable_ranges, *,
     ]
     if retained_id is None:
         requests.append({"addProtectedRange": {"protectedRange": protected}})
-    else:
+    elif not date_scoped or (
+        retained.get("description") != protected["description"]
+        or not _is_full_sheet_range(retained.get("range"), sheet_id, grid)
+        or retained.get("warningOnly", False) is not False
+        or not _editors_match(
+            retained.get("editors", {}), [writer], implicit_owner_emails,
+        )
+        or {_grid_signature(area, sheet_id)
+            for area in retained.get("unprotectedRanges", [])}
+        != {_grid_signature(area, sheet_id) for area in editable_ranges}
+    ):
         requests.append({"updateProtectedRange": {
             "protectedRange": {"protectedRangeId": retained_id, **protected},
             "fields": "range,description,warningOnly,editors,unprotectedRanges",
         }})
 
     finance_editors = sorted(set((writer, *getattr(target, "finance_emails", ()))))
-    for area in editable_ranges:
+    for area in date_input_ranges if date_scoped else editable_ranges:
         requests.append({"addProtectedRange": {"protectedRange": {
             "range": area,
             "description": MANAGED_PREFIX + "BANK INPUT",
@@ -1228,15 +1289,9 @@ def _planned_summary_editable_ranges(target, plan, report_date):
     if matrix.get("style_contract", {}).get("role") != "summary":
         _validate_input_policy(matrix)
         return []
-    _validate_input_policy(matrix)
+    date_ranges = _planned_summary_date_editable_ranges(target, plan, report_date)
     selected = [item for item in matrix.get("editable_inputs", [])
                 if _sheet_report_date(item.get("report_date")) == report_date]
-    cell_codes = {block.get("cell_code") for block in matrix.get("blocks", [])
-                  if block.get("cell_code") is not None}
-    selected_by_code = {item.get("cell_code"): item for item in selected}
-    if (not cell_codes or len(selected_by_code) != len(selected)
-            or set(selected_by_code) != cell_codes):
-        raise ValueError("Summary matrix lacks one MANDIRI input per configured cell")
     old = plan.get("old")
     old_start, old_count = old if old else (None, 0)
     rows = set()
@@ -1247,14 +1302,8 @@ def _planned_summary_editable_ranges(target, plan, report_date):
         if shifted is not None:
             rows.add(shifted)
 
-    ranges = set()
-    for item in selected:
-        matrix_row = item["row"] - 1
-        row_offset = matrix_row - plan["source_start"]
-        if not 0 <= row_offset < plan["count"]:
-            raise ValueError("selected MANDIRI input falls outside the date block")
-        ranges.add((plan["start"] + row_offset, item["column"] - 1))
-
+    ranges = {(area["startRowIndex"], area["startColumnIndex"])
+              for area in date_ranges}
     columns = {item["cell_code"]: item["column"] - 1 for item in selected}
     for row_index in rows:
         ranges.update((row_index, column) for column in columns.values())
@@ -1263,6 +1312,113 @@ def _planned_summary_editable_ranges(target, plan, report_date):
          "startColumnIndex": column, "endColumnIndex": column + 1}
         for row, column in sorted(ranges)
     ]
+
+
+def _planned_summary_date_editable_ranges(target, plan, report_date):
+    matrix = plan["matrix"]
+    if matrix.get("style_contract", {}).get("role") != "summary":
+        _validate_input_policy(matrix)
+        return []
+    _validate_input_policy(matrix)
+    selected = [item for item in matrix.get("editable_inputs", [])
+                if _sheet_report_date(item.get("report_date")) == report_date]
+    cell_codes = {block.get("cell_code") for block in matrix.get("blocks", [])
+                  if block.get("cell_code") is not None}
+    selected_by_code = {item.get("cell_code"): item for item in selected}
+    if (not cell_codes or len(selected_by_code) != len(selected)
+            or set(selected_by_code) != cell_codes):
+        raise ValueError("Summary matrix lacks one MANDIRI input per configured cell")
+
+    ranges = set()
+    for item in selected:
+        matrix_row = item["row"] - 1
+        row_offset = matrix_row - plan["source_start"]
+        if not 0 <= row_offset < plan["count"]:
+            raise ValueError("selected MANDIRI input falls outside the date block")
+        ranges.add((plan["start"] + row_offset, item["column"] - 1))
+    return [
+        {"sheetId": target.worksheet_id, "startRowIndex": row, "endRowIndex": row + 1,
+         "startColumnIndex": column, "endColumnIndex": column + 1}
+        for row, column in sorted(ranges)
+    ]
+
+
+def _shift_protection_cell_range(area, sheet_id, row_mutations):
+    if (not isinstance(area, dict) or area.get("sheetId") != sheet_id
+            or type(area.get("startRowIndex")) is not int
+            or area.get("endRowIndex") != area["startRowIndex"] + 1
+            or type(area.get("startColumnIndex")) is not int
+            or area.get("endColumnIndex") != area["startColumnIndex"] + 1):
+        raise ValueError("per-cell protection has an unexpected range shape")
+    row = _shift_row_index(area["startRowIndex"], row_mutations)
+    if row is None:
+        return None
+    return {**area, "startRowIndex": row, "endRowIndex": row + 1}
+
+
+def _validate_untouched_date_protections(
+    target, metadata, retained, expected_ranges, date_input_ranges, replace_rows,
+    row_mutations, implicit_owner_emails,
+):
+    """Prevent a date publish from silently repairing non-target protections."""
+    sheet_id = target.worksheet_id
+    expected = {_grid_signature(area, sheet_id) for area in expected_ranges}
+    target_ranges = {_grid_signature(area, sheet_id) for area in date_input_ranges}
+    if not target_ranges <= expected:
+        raise ValueError("target-date input ranges are outside the expected policy")
+    expected_other = expected - target_ranges
+    grid = metadata.get("properties", {}).get("gridProperties", {})
+
+    inputs = [item for item in metadata.get("protectedRanges", [])
+              if (item.get("description") == MANAGED_PREFIX + "BANK INPUT"
+                  or (target.role == "summary"
+                      and item.get("description", "").startswith(
+                          "FinPay protected MANDIRI input row ")))]
+    actual_other = set()
+    seen_managed, seen_legacy = set(), set()
+    for item in inputs:
+        description = item.get("description", "")
+        is_legacy_input = description.startswith("FinPay protected MANDIRI input row ")
+        area = item.get("range", {})
+        if (replace_rows is not None
+                and _protection_range_within_rows(area, sheet_id, replace_rows, grid)):
+            continue
+        if type(item.get("protectedRangeId")) is not int:
+            raise ValueError("existing Finance input protection has no stable range ID")
+        shifted = _shift_protection_cell_range(area, sheet_id, row_mutations)
+        if shifted is None:
+            raise ValueError("a non-target Finance input protection would be deleted")
+        if (item.get("unprotectedRanges") or item.get("warningOnly", False) is not False
+                or not _editors_match(
+                    item.get("editors", {}),
+                    [target.writer_email, *target.finance_emails], implicit_owner_emails,
+                )):
+            raise ValueError("a non-target Finance input protection differs from policy")
+        signature = _grid_signature(shifted, sheet_id)
+        seen = seen_legacy if is_legacy_input else seen_managed
+        if signature in seen:
+            raise ValueError("duplicate non-target Finance input protection exists")
+        seen.add(signature)
+        actual_other.add(signature)
+    if actual_other != expected_other:
+        raise ValueError("non-target Finance input protections differ; refusing a history-wide repair")
+
+    if retained is None:
+        if expected_other:
+            raise ValueError("computed protection is missing for already-published dates")
+        return
+
+    actual_holes = []
+    for area in retained.get("unprotectedRanges", []):
+        if (replace_rows is not None
+                and _protection_range_within_rows(area, sheet_id, replace_rows, grid)):
+            continue
+        shifted = _shift_protection_cell_range(area, sheet_id, row_mutations)
+        if shifted is None:
+            raise ValueError("a non-target computed exception would be deleted")
+        actual_holes.append(_grid_signature(shifted, sheet_id))
+    if len(actual_holes) != len(expected_other) or set(actual_holes) != expected_other:
+        raise ValueError("non-target computed exceptions differ; refusing a history-wide repair")
 
 
 def _summary_editable_ranges_from_readback(target, matrix, rows, start_row):
@@ -1354,13 +1510,18 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
     spreadsheet_id = getattr(spreadsheet, "id", None)
     if not spreadsheet_id:
         raise ValueError("an explicit existing spreadsheet is required")
-    if metadata is None:
-        metadata = _read_with_retry(lambda: spreadsheet.fetch_sheet_metadata(params={
-            "fields": ("spreadsheetId,sheets(properties(sheetId,title,gridProperties(rowCount,columnCount),tabColorStyle),"
-                       "merges,basicFilter,"
-                       "protectedRanges(protectedRangeId,description,range,unprotectedRanges,warningOnly,editors)),"
-                       "developerMetadata(metadataId,metadataKey,location(sheetId))"),
-        }))
+    if metadata is not None and metadata.get("spreadsheetId") != spreadsheet_id:
+        raise ValueError("opened spreadsheet ID differs from configured target")
+    cached_owner_emails = metadata.get("implicitOwnerEmails") if metadata is not None else None
+    # Callers may pass a pre-lock target snapshot; protection decisions use a fresh snapshot.
+    metadata = _read_with_retry(lambda: spreadsheet.fetch_sheet_metadata(params={
+        "fields": ("spreadsheetId,sheets(properties(sheetId,title,gridProperties(rowCount,columnCount),tabColorStyle),"
+                   "merges,basicFilter,"
+                   "protectedRanges(protectedRangeId,description,range,unprotectedRanges,warningOnly,editors)),"
+                   "developerMetadata(metadataId,metadataKey,location(sheetId))"),
+    }))
+    if cached_owner_emails is not None:
+        metadata["implicitOwnerEmails"] = cached_owner_emails
     if metadata.get("spreadsheetId") != spreadsheet_id:
         raise ValueError("opened spreadsheet ID differs from configured target")
     implicit_owner_emails = metadata.get("implicitOwnerEmails")
@@ -1548,12 +1709,24 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
         }}} for item in markers)
         plan = plans[role]
         try:
+            plan["date_editable_ranges"] = (
+                _planned_summary_date_editable_ranges(target, plan, report_date)
+                if role == "summary" else []
+            )
             plan["editable_ranges"] = (
                 _planned_summary_editable_ranges(target, plan, report_date)
                 if role == "summary" else []
             )
+            replace_rows = None
+            if role == "summary" and plan["old"]:
+                replace_rows = (plan["old"][0], plan["old"][0] + plan["old"][1])
             managed_requests.extend(_managed_sheet_protection_requests(
-                target, sheet, plan["editable_ranges"], has_publication_marker=bool(markers),
+                target, sheet, plan["editable_ranges"],
+                has_publication_marker=bool(markers),
+                date_input_ranges=plan["date_editable_ranges"],
+                replace_rows=replace_rows,
+                row_mutations=plan["dimensions"],
+                implicit_owner_emails=implicit_owner_emails,
             ))
         except (KeyError, TypeError, ValueError) as exc:
             raise cell_sheet_publication_error(
@@ -1573,9 +1746,10 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
         layout_requests.extend(role_layout_requests)
         data_requests.extend([*plan["values"], *plan["styles"]])
     all_requests = [*layout_requests, *managed_requests, *data_requests]
+    def request_size(requests):
+        return len(json.dumps({"requests": requests}).encode("utf-8"))
 
-    if any(len(json.dumps({"requests": [request]}).encode("utf-8")) > MAX_REQUEST_BYTES
-           for request in all_requests):
+    if any(request_size([request]) > MAX_REQUEST_BYTES for request in all_requests):
         raise cell_sheet_publication_error(
             "one stateless date subrequest exceeds the configured request-size limit",
             "date_block_batch_update", "date_block_request_too_large",
@@ -1599,6 +1773,31 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
                 report_date=report_date, write_attempted=False,
             ) from exc
 
+    planned_batches = []
+    if request_size(all_requests) <= MAX_REQUEST_BYTES:
+        planned_batches.append(all_requests)
+    else:
+        headers = [*layout_requests, *managed_requests]
+        if request_size(headers) <= MAX_REQUEST_BYTES:
+            if headers:
+                planned_batches.append(headers)
+        else:
+            planned_batches.extend(layout_requests_by_role[role]
+                                   for role in roles if layout_requests_by_role[role])
+            if managed_requests:
+                planned_batches.append(managed_requests)
+        if overflow_role_batches:
+            planned_batches.extend(
+                batch for role in roles for batch in overflow_role_batches[role] if batch
+            )
+
+    if any(request_size(batch) > MAX_REQUEST_BYTES for batch in planned_batches):
+        raise cell_sheet_publication_error(
+            "date-block write batches exceed the configured request-size limit",
+            "date_block_prepare", "date_block_request_too_large",
+            report_date=report_date, write_attempted=False,
+        )
+
     sent_batches = 0
     write_attempted = False
 
@@ -1606,7 +1805,7 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
         nonlocal sent_batches, write_attempted
         if not requests:
             return
-        if len(json.dumps({"requests": requests}).encode("utf-8")) > MAX_REQUEST_BYTES:
+        if request_size(requests) > MAX_REQUEST_BYTES:
             raise cell_sheet_publication_error(
                 "one date write batch exceeds the configured request-size limit",
                 "date_block_batch_update", "date_block_request_too_large",
@@ -1623,22 +1822,8 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
             ) from exc
         sent_batches += 1
 
-    if len(json.dumps({"requests": all_requests}).encode("utf-8")) <= MAX_REQUEST_BYTES:
-        send(all_requests)
-    else:
-        headers = list(layout_requests)
-        headers.extend(managed_requests)
-        if len(json.dumps({"requests": headers}).encode("utf-8")) <= MAX_REQUEST_BYTES:
-            send(headers)
-        else:
-            for role in roles:
-                if layout_requests_by_role[role]:
-                    send(layout_requests_by_role[role])
-            if managed_requests:
-                send(managed_requests)
-        for role in roles:
-            for batch in overflow_role_batches[role]:
-                send(batch)
+    for batch in planned_batches:
+        send(batch)
 
     read_ranges, readback_specs = [], []
     for role in roles:
@@ -1803,6 +1988,8 @@ def publish_cell_date_blocks(spreadsheet, targets, matrices, report_date, *, row
                 targets[role], sheet,
                 plans[role].get("verified_editable_ranges", plans[role]["editable_ranges"]),
                 implicit_owner_emails=implicit_owner_emails,
+                target_rows=(plans[role]["start"],
+                             plans[role]["start"] + plans[role]["count"]),
             )
         except ValueError as exc:
             raise cell_sheet_publication_error(
@@ -2109,12 +2296,16 @@ def _editors_match(editors, users, implicit_owners=()):
 
 
 def _verify_stateless_sheet_protections(target, metadata, expected_ranges, *,
-                                        implicit_owner_emails=()):
+                                        implicit_owner_emails=(), target_rows=None):
     protections = metadata.get("protectedRanges", [])
     computed = [item for item in protections
                 if item.get("description") == MANAGED_PREFIX + "COMPUTED"]
     inputs = [item for item in protections
               if item.get("description") == MANAGED_PREFIX + "BANK INPUT"]
+    legacy_inputs = [item for item in protections
+                     if (target.role == "summary"
+                         and item.get("description", "").startswith(
+                             "FinPay protected MANDIRI input row "))]
     sheet_id = target.worksheet_id
     if len(computed) != 1:
         raise ValueError("computed protection count differs from policy")
@@ -2135,26 +2326,48 @@ def _verify_stateless_sheet_protections(target, metadata, expected_ranges, *,
     if actual != expected:
         raise ValueError("computed protection holes differ from policy")
 
-    input_signatures = [_grid_signature(item.get("range", {}), sheet_id) for item in inputs]
-    if len(inputs) != len(expected) or set(input_signatures) != expected:
-        raise ValueError("per-cell input protection ranges differ from policy")
     editors = [target.writer_email, *target.finance_emails]
+    actual_inputs, managed_inputs, legacy_ranges = set(), set(), set()
     for item in inputs:
         if (item.get("unprotectedRanges") or item.get("warningOnly", False) is not False
                 or not _editors_match(item.get("editors", {}), editors,
                                       owners)):
             raise ValueError("per-cell Finance editor protection differs from policy")
+        signature = _grid_signature(item.get("range", {}), sheet_id)
+        if signature in managed_inputs:
+            raise ValueError("duplicate per-cell Finance input protection exists")
+        managed_inputs.add(signature)
+        actual_inputs.add(signature)
+
+    for item in legacy_inputs:
+        if (target_rows is None or _protection_range_within_rows(
+            item.get("range"), sheet_id, target_rows, grid,
+        )):
+            raise ValueError("legacy MANDIRI input protection remains on the target date")
+        if type(item.get("protectedRangeId")) is not int:
+            raise ValueError("legacy MANDIRI input protection has no stable range ID")
+        area = _shift_protection_cell_range(item.get("range", {}), sheet_id, ())
+        signature = _grid_signature(area, sheet_id)
+        if signature not in expected:
+            raise ValueError("legacy MANDIRI protection is outside the expected input policy")
+        if (signature in legacy_ranges
+                or item.get("unprotectedRanges")
+                or item.get("warningOnly", False) is not False
+                or not _editors_match(item.get("editors", {}), editors, owners)):
+            raise ValueError("legacy MANDIRI input protection differs from policy")
+        legacy_ranges.add(signature)
+        actual_inputs.add(signature)
+    if actual_inputs != expected:
+        raise ValueError("per-cell input protection ranges differ from policy")
 
     managed_ids = {
-        item.get("protectedRangeId") for item in [*computed, *inputs]
+        item.get("protectedRangeId") for item in [*computed, *inputs, *legacy_inputs]
     }
     for item in protections:
         description = item.get("description", "")
         if (description.startswith(GUARD_PREFIX)
-                or (target.role == "summary" and (
-                    description == "FinPay protected summary sheet"
-                    or description.startswith("FinPay protected MANDIRI input row ")
-                ))):
+                or (target.role == "summary"
+                    and description == "FinPay protected summary sheet")):
             raise ValueError("legacy publisher protection remains on the cell-format sheet")
         if (item.get("protectedRangeId") not in managed_ids
                 and item.get("unprotectedRanges")

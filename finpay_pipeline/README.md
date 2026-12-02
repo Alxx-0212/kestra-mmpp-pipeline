@@ -384,13 +384,24 @@ SALDO formulas recalculate over the persisted history; combined MANDIRI looks up
 the following date's `TRANSFER MASUK DARI FINPAY` row and reads its KREDIT, sourced
 from `CASHOUT APOLLO`. It displays `PENDING NEXT DAY` if that source date is unavailable. The database stores no publication snapshots or
 `PENDING`/`IN_FLIGHT`/`UNKNOWN` write state. Date-block row mutations, values,
-and managed per-cell protection updates across the four role tabs share one
+and target-date protection updates across the four role tabs share one
 `spreadsheets.batchUpdate` when the payload fits the configured byte limit;
-larger payloads split into bounded batches. The writer reasserts a whole-sheet
-computed protection with only the per-cell Cash MANDIRI input cells exempted,
-and adds strict editor protection for those cells. It migrates only the known
-legacy MANDIRI holes and publisher guards; unmanaged protections and workbook
-sharing remain untouched. One targeted grid-data readback derives editable
+larger payloads split into bounded batches. The writer adds strict Finance-editor
+protections only for the requested date; a rerun replaces only that date's
+protections. Protections for other dates are preserved and validated against
+planned row shifts. A valid legacy per-row MANDIRI protection on a non-target
+date remains valid historical coverage; the requested date is the only date
+migrated to managed per-cell protections. Unmappable or out-of-policy ranges fail
+before writing. The whole-sheet computed protection is added when missing
+and updated only when its policy or editable-range list changes; that single
+update carries the complete exception list. Non-target protection drift fails
+before the write instead of triggering a history-wide repair. Protection
+metadata is refreshed inside the publication lock, and ambiguous duplicate
+parent protections in the date-block publisher fail closed before the batch;
+the legacy display-only path retains its existing duplicate cleanup. The publisher
+migrates a legacy full-sheet Summary protection and publisher guards, and retires
+legacy per-row MANDIRI protections only when they belong to the requested date.
+Unmanaged protections and workbook sharing remain untouched. One targeted grid-data readback derives editable
 Summary cells from the final A:C labels and verifies formulas after normalizing
 Google Sheets' optional quotes around the simple `LinkAja` sheet name, along
 with date-block values and white Invoice spacer fills. A separate metadata-only
@@ -545,7 +556,7 @@ keys are sorted, while list order is preserved.
 - Keep date-block writes sequential and preserve the existing Kestra retry/backoff and 30-second cohort pause.
 - Before persistence, resolve the exact workbook by pinned ID or unique exact name. Create a missing name-only workbook and missing alias tabs; a missing pinned ID fails closed. Share only new workbooks with configured Finance editors; preserve sharing on existing workbooks.
 - Persist all selected range data before starting its Sheet publication pass. Locate date blocks by `REPORT DATE` in column A and replace only requested dates; repeated writes of the same persisted date block are idempotent.
-- Batch each date's row mutations, four-role values, and managed protection updates into `spreadsheets.batchUpdate` requests, splitting only when the byte bound requires it. Remove only legacy MANDIRI input holes and publisher guards; preserve unmanaged protections and sharing. A targeted grid-data readback verifies values, normalized formulas, editable cells, and spacer fills; a metadata-only readback verifies complete protection ranges.
+- Batch each date's row mutations, four-role values, and managed protection updates into `spreadsheets.batchUpdate` requests. Precompute and size-check every planned batch before the first write; if any group cannot fit, reject the date with zero Sheet mutations. Split only after the complete plan passes that check. Remove only target-date legacy MANDIRI input holes and publisher guards; preserve valid non-target legacy coverage, unmanaged protections, and sharing. A targeted grid-data readback verifies values, normalized formulas, editable cells, and spacer fills; a metadata-only readback verifies complete protection ranges.
 - Keep the existing day publisher retry/backoff configuration, but raise only retryable pre-write failures. A safe failure result after a write attempt is followed by a no-retry gate that fails the child flow and stops sequential range publication.
 - Do not store publication snapshots, write statuses, manual MANDIRI overrides, or reset records. SALDO and combined MANDIRI are formula-derived from persisted date data.
 - Previous-format writers replace the requested date, grow row capacity, and repair the stable `LinkAja` reference worksheet before invoice formulas use it. LinkAja source population remains outside this package.
