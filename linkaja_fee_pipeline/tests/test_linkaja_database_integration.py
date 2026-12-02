@@ -11,9 +11,11 @@ from unittest.mock import patch
 from linkaja_fee_pipeline.database import (
     materialize_linkaja_month,
     persist_linkaja_normalized_csv,
+    write_linkaja_database_result,
 )
 from linkaja_fee_pipeline.migrations import migrate_linkaja_database
 from linkaja_fee_pipeline.processing import (
+    IN_CLUSTER_FEE_HEADER,
     LINKAJA_SOURCE_COLUMNS,
     normalize_linkaja_csv,
 )
@@ -65,7 +67,8 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
         with psycopg.connect(TEST_DSN) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "TRUNCATE linkaja_transactions, linkaja_monthly_refreshes, "
+                    "TRUNCATE linkaja_daily_fee_reconciliations, "
+                    "linkaja_transactions, linkaja_monthly_refreshes, "
                     "linkaja_raw_transactions, linkaja_source_loads, "
                     "linkaja_ledger_versions, linkaja_monthly_impacts"
                 )
@@ -177,6 +180,254 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
         self.assertEqual(cell_rows["422221"]["DIGIPOS B2B TRANSFER IN CLUSTER FEE"], 20)
         self.assertEqual(cell_rows["422221"]["TOTAL FEE"], 220)
         self.assertEqual(cell_rows["422222"]["TOTAL FEE"], 0)
+
+    def test_cell_fee_mismatch_persists_as_unreconciled_and_does_not_block(self):
+        rows = [
+            self._row(**{
+                "No": "1",
+                "Top Organization": "422180-TEST COMPANY",
+                "Parent Organization": "422180-TEST COMPANY",
+                "Organization": "422180-TEST COMPANY",
+                "Transaction ID": "MISMATCH-IN-1",
+                "Finalized Date": "24/10/2026",
+                "Transaction Scenario": "Digipos B2B Transfer In Cluster",
+                "Account": "6001 - Organization MFS Purchase Account",
+                "Credit": "200",
+                "Debit": "0",
+            }),
+            self._row(**{
+                "No": "2",
+                "Top Organization": "422180-TEST COMPANY",
+                "Parent Organization": "422181-TEST COMPANY",
+                "Organization": "998877-TEST AGENT",
+                "Transaction ID": "MISMATCH-IN-1",
+                "Finalized Date": "24/10/2026",
+                "Transaction Scenario": "Digipos B2B Transfer In Cluster",
+                "Account": "7001 - Agent General Account",
+                "Credit": "0",
+                "Debit": "200",
+                "Fee": "0",
+            }),
+        ]
+
+        result = self._persist(
+            rows,
+            "linkaja-422180-cell-mismatch.csv",
+            "cell-fee-mismatch-422180-20261024",
+            include_detail_rows=False,
+        )
+
+        self.assertEqual(result["source_rows"], 2)
+        self.assertEqual(result["raw_rows"], 2)
+        self.assertEqual(
+            result["fee_rows"][0][IN_CLUSTER_FEE_HEADER],
+            20,
+        )
+        self.assertEqual(result["cell_fee_rows"][0][IN_CLUSTER_FEE_HEADER], 0)
+        mismatch = next(
+            row
+            for row in result["reconciliation_rows"]
+            if row["fee_metric"] == "DIGIPOS_B2B_TRANSFER_IN"
+        )
+        self.assertEqual(mismatch["status"], "UNRECONCILED")
+        self.assertEqual(mismatch["reason_code"], "TOTAL_MISMATCH")
+        self.assertEqual(mismatch["cluster_total"], 20)
+        self.assertEqual(mismatch["cell_total"], 0)
+        self.assertEqual(mismatch["difference"], -20)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "linkaja_database_result.json"
+            write_linkaja_database_result(result, output_path)
+            artifact = json.loads(output_path.read_text(encoding="utf-8"))
+        artifact_mismatch = next(
+            row
+            for row in artifact["reconciliation_rows"]
+            if row["fee_metric"] == "DIGIPOS_B2B_TRANSFER_IN"
+        )
+        self.assertEqual(artifact_mismatch["status"], "UNRECONCILED")
+        self.assertEqual(artifact_mismatch["difference"], -20)
+
+        with psycopg.connect(TEST_DSN) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM linkaja_raw_transactions "
+                    "WHERE load_id = %s",
+                    ("cell-fee-mismatch-422180-20261024",),
+                )
+                self.assertEqual(cursor.fetchone()[0], 2)
+                cursor.execute(
+                    """
+                    SELECT status, cluster_total, cell_total, difference,
+                           reason_code
+                    FROM linkaja_daily_fee_reconciliations
+                    WHERE load_id = %s
+                      AND cluster_id = %s
+                      AND report_date = %s
+                      AND fee_metric = %s
+                    """,
+                    (
+                        "cell-fee-mismatch-422180-20261024",
+                        "422180",
+                        date(2026, 10, 24),
+                        "DIGIPOS_B2B_TRANSFER_IN",
+                    ),
+                )
+                self.assertEqual(
+                    cursor.fetchone(),
+                    (
+                        "UNRECONCILED",
+                        Decimal("20"),
+                        Decimal("0"),
+                        Decimal("-20"),
+                        "TOTAL_MISMATCH",
+                    ),
+                )
+                cursor.execute(
+                    """
+                    SELECT status, difference, source_file
+                    FROM linkaja_daily_fee_reconciliation_current_v
+                    WHERE cluster_id = %s
+                      AND report_date = %s
+                      AND fee_metric = %s
+                    """,
+                    (
+                        "422180",
+                        date(2026, 10, 24),
+                        "DIGIPOS_B2B_TRANSFER_IN",
+                    ),
+                )
+                self.assertEqual(
+                    cursor.fetchone(),
+                    (
+                        "UNRECONCILED",
+                        Decimal("-20"),
+                        "linkaja-422180-cell-mismatch.csv",
+                    ),
+                )
+
+    def test_reprocessed_audit_becomes_current_without_refreshing_load_ingestion_time(self):
+        def outbound_rows(prefix, count):
+            return [
+                self._row(**{
+                    "No": str(index + 1),
+                    "Top Organization": "422220-TEST COMPANY",
+                    "Parent Organization": "422220-TEST COMPANY",
+                    "Organization": "422221-TEST COMPANY",
+                    "Transaction ID": f"{prefix}-{index + 1}",
+                    "Finalized Date": "30/06/2026",
+                    "Transaction Scenario": "Digipos B2B Transfer",
+                    "Account": "6001 - Organization MFS Purchase Account",
+                    "Credit": "200",
+                    "Debit": "0",
+                })
+                for index in range(count)
+            ]
+
+        first_load = "load-view-recency-first"
+        second_load = "load-view-recency-second"
+        first_file = "laporan-422220-view-recency-first.csv"
+        second_file = "laporan-422220-view-recency-second.csv"
+        self._persist(outbound_rows("FIRST", 1), first_file, first_load)
+        self._persist(outbound_rows("SECOND", 2), second_file, second_load)
+
+        with psycopg.connect(TEST_DSN) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE linkaja_source_loads
+                    SET ingested_at = CASE load_id
+                        WHEN %s THEN CURRENT_TIMESTAMP - INTERVAL '2 days'
+                        ELSE CURRENT_TIMESTAMP - INTERVAL '1 day'
+                    END
+                    WHERE load_id IN (%s, %s)
+                    """,
+                    (first_load, first_load, second_load),
+                )
+                cursor.execute(
+                    """
+                    UPDATE linkaja_daily_fee_reconciliations
+                    SET recorded_at = CASE load_id
+                        WHEN %s THEN CURRENT_TIMESTAMP - INTERVAL '2 days'
+                        ELSE CURRENT_TIMESTAMP - INTERVAL '1 day'
+                    END
+                    WHERE load_id IN (%s, %s)
+                      AND cluster_id = '422220'
+                      AND report_date = %s
+                      AND fee_metric = 'EXPECTED_RECHARGE_OUT'
+                    """,
+                    (first_load, first_load, second_load, date(2026, 6, 30)),
+                )
+                cursor.execute(
+                    """
+                    SELECT load_id, cluster_total, cell_total
+                    FROM linkaja_daily_fee_reconciliation_current_v
+                    WHERE cluster_id = '422220'
+                      AND report_date = %s
+                      AND fee_metric = 'EXPECTED_RECHARGE_OUT'
+                    """,
+                    (date(2026, 6, 30),),
+                )
+                self.assertEqual(
+                    cursor.fetchone(),
+                    (second_load, Decimal("600"), Decimal("600")),
+                )
+
+        self._persist(outbound_rows("FIRST", 3), first_file, first_load)
+
+        with psycopg.connect(TEST_DSN) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT latest.load_id, latest.cluster_total,
+                           latest.cell_total, source.ingested_at,
+                           latest.recorded_at
+                    FROM linkaja_daily_fee_reconciliation_current_v AS latest
+                    JOIN linkaja_source_loads AS source
+                      ON source.load_id = latest.load_id
+                    WHERE latest.cluster_id = '422220'
+                      AND latest.report_date = %s
+                      AND latest.fee_metric = 'EXPECTED_RECHARGE_OUT'
+                    """,
+                    (date(2026, 6, 30),),
+                )
+                result = cursor.fetchone()
+                self.assertEqual(
+                    result[:3],
+                    (first_load, Decimal("1000"), Decimal("1000")),
+                )
+                cursor.execute(
+                    """
+                    SELECT first_load.ingested_at < second_load.ingested_at
+                    FROM linkaja_source_loads AS first_load
+                    CROSS JOIN linkaja_source_loads AS second_load
+                    WHERE first_load.load_id = %s
+                      AND second_load.load_id = %s
+                    """,
+                    (first_load, second_load),
+                )
+                self.assertTrue(cursor.fetchone()[0])
+                cursor.execute(
+                    """
+                    SELECT first_audit.recorded_at > second_audit.recorded_at
+                    FROM linkaja_daily_fee_reconciliations AS first_audit
+                    CROSS JOIN linkaja_daily_fee_reconciliations AS second_audit
+                    WHERE first_audit.load_id = %s
+                      AND second_audit.load_id = %s
+                      AND first_audit.cluster_id = '422220'
+                      AND second_audit.cluster_id = '422220'
+                      AND first_audit.report_date = %s
+                      AND second_audit.report_date = %s
+                      AND first_audit.fee_metric = 'EXPECTED_RECHARGE_OUT'
+                      AND second_audit.fee_metric = 'EXPECTED_RECHARGE_OUT'
+                    """,
+                    (
+                        first_load,
+                        second_load,
+                        date(2026, 6, 30),
+                        date(2026, 6, 30),
+                    ),
+                )
+                self.assertTrue(cursor.fetchone()[0])
 
     def test_unmapped_cell_hierarchy_fails_before_persisting(self):
         row = self._row(**{

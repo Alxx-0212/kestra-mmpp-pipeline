@@ -179,8 +179,12 @@ of a transfer:
 
 - Out-cluster expected fees use the cell on the company Purchase Account row.
 - In-cluster fees use the cell on the fee-bearing `Parent Organization` row.
-- Reversal state is still resolved at `cluster_id + transaction_id`; cell fees
-  are reconciled to cluster fees before the database transaction commits.
+- Reversal state is still resolved at `cluster_id + transaction_id`. Cell-versus-
+  cluster fee totals and their status are persisted in
+  `linkaja_daily_fee_reconciliations` in the same database transaction.
+- A fee-total mismatch is non-blocking and records `UNRECONCILED`; cell fee rows
+  and the Google Sheet layout are unchanged. Missing/unmapped cell hierarchies
+  and missing/orphan cell dates remain hard failures.
 - The cell roster includes append-only source versions so a transaction
   corrected from one cell to another writes zeroes for the old cell/date instead
   of leaving stale Google Sheets values.
@@ -227,12 +231,26 @@ balance reconciliation, not an amount to sum.
 | `linkaja_transactions` | Table | Physical, immutable-in-practice monthly snapshot for a cluster and report month at a selected cutoff. Daily ingestion does not write it. |
 | `linkaja_monthly_refreshes` | Table | Audit row for a successful monthly publication. |
 | `linkaja_monthly_fee_summary_v` | View | Monthly Digipos and PPOB fee release summary calculated from the published snapshot. |
+| `linkaja_daily_fee_reconciliations` | Table | Per-load, per-cluster/date/metric cell-versus-cluster totals, difference, status, and reason. |
+| `linkaja_daily_fee_reconciliation_current_v` | View | Latest reconciliation result for each cluster/date/metric across overlapping source loads. |
 
-The daily fee flow does not persist a separate fee-summary table. It persists
-source ledger rows and load history, then derives cluster/cell fee rows from
-the current views and fee-bearing source rows for the affected dates. The
-physical `linkaja_transactions` table is the monthly snapshot and is not written
-by this daily flow.
+The daily fee flow does not persist a full fee-summary fact table. It persists
+source ledger rows, load history, and a per-load cell-versus-cluster
+reconciliation audit, then derives the published cluster/cell fee rows from
+the current views and fee-bearing source rows for affected dates. The physical
+`linkaja_transactions` table is the monthly snapshot and is not written by this
+daily flow.
+
+Query the latest stored cell reconciliation status without reading transaction
+rows:
+
+```sql
+SELECT cluster_id, report_date, fee_metric, cluster_total, cell_total,
+       difference, status, reason_code
+FROM linkaja_daily_fee_reconciliation_current_v
+WHERE status = 'UNRECONCILED'
+ORDER BY report_date, cluster_id, fee_metric;
+```
 
 ### Raw ledger table
 
@@ -304,6 +322,7 @@ create temporary raw stage
 -> expand reversal-linked IDs again
 -> capture new affected dates
 -> query current views for only the affected dates
+-> persist cell-versus-cluster reconciliation totals and status
 -> commit
 ```
 
@@ -636,6 +655,70 @@ replay. The monthly workflow was not run. This validates repeated identical
 files against an isolated database, not production configuration, a full-month
 coverage claim, or corrected files that omit previously stored transaction IDs.
 
+### Non-blocking cell-fee mismatch fixture (2026-12-01)
+
+All 18 guarded PostgreSQL integration tests passed on a fresh tmpfs-only
+database. One uses a synthetic `422180` transaction for 2026-10-24 with a
+cluster in-cluster fee of 20 and a cell fee sum of 0. With migration 014, the
+daily persistence function commits the raw rows and an `UNRECONCILED` audit row
+with a difference of -20; the expected-recharge metric remains `RECONCILED`.
+The current reconciliation view and result JSON expose the audit. The Sheet
+writer still consumes the same fee and cell rows and publishes no status banner.
+The fixture exercises the persistence function used by the Kestra task, not a
+Kestra server execution, and does not call the Sheet writer. The production
+CSV/artifact was unavailable during this 2026-12-01 fixture, so it reproduced
+the reported mismatch shape rather than the exact failed transactions. The
+exact failed-run CSV replay is recorded below.
+
+### Exact failed-run CSV replay (2026-12-02)
+
+All three manifest-identified inputs were replayed twice through a temporary
+Kestra `v1.3.26` clone against the dedicated local database
+`linkaja_replay_test_20261202`. The clone used the current LinkAja package and
+contained only CSV validation and PostgreSQL persistence tasks; it had no Sheet
+writer or Google secret mapping. All six executions succeeded through both
+tasks. The first pass applied migration 014; the follow-up pass applied
+migration 015. The database is now at schema 15 with 135,233 current source
+rows, three current loads, and three superseded loads. The audit table retains
+108 rows across both passes; the current view exposes 54 rows: 48 `RECONCILED`
+and 6 `UNRECONCILED` (`TOTAL_MISMATCH`). All stored file SHA-256 values matched
+the failed-run manifest. The full LinkAja suite passed 108 tests with zero skips
+against the separate guarded integration-test database.
+
+The exact mismatches were persisted without blocking raw data or fee
+calculation:
+
+| Cluster | Report date | Cluster total | Cell total | Difference |
+|---|---|---:|---:|---:|
+| 422040 | 2026-10-27 | 25,300.00 | 25,280.00 | -20.00 |
+| 422040 | 2026-10-28 | 23,240.00 | 23,120.00 | -120.00 |
+| 422040 | 2026-10-29 | 24,220.00 | 24,180.00 | -40.00 |
+| 422040 | 2026-10-30 | 22,180.00 | 22,020.00 | -160.00 |
+| 422140 | 2026-10-31 | 16,220.00 | 16,180.00 | -40.00 |
+| 422180 | 2026-10-24 | 36,580.00 | 36,560.00 | -20.00 |
+
+The six differences represent 20 active `Completed` in-cluster transactions.
+Each has one source ledger row, a blank/`NULL` source `Fee`, a cluster-level
+`Parent Organization`, and an `Organization` that identifies a child cell
+through the `Organization MFS Purchase Account` row. The cluster calculation
+counts each active in-cluster scenario at Rp20 without requiring a source Fee;
+the cell calculation requires `raw.fee > 0` and assigns the cell using only
+`raw.parent_organization`. These rows therefore contribute to the cluster
+total but not the cell total. They are not duplicate transactions, reversals,
+date mismatches, or unmapped cells. Changing the cell calculation to include
+them would change Sheet values, so the calculation and Sheet output remain
+unchanged pending a business decision.
+
+The missing transaction counts by cluster/date are 1, 6, 2, 8, 2, and 1,
+respectively, for the six mismatch rows above (20 total).
+
+This was local test evidence only. It did not migrate the production `linkaja`
+database, deploy a flow or image, or access/write Google Sheets. The replay used
+the current package overlaid on cached runtime dependencies. The full Dockerfile
+build was not completed because its uncached builder layer required Debian
+packages while network access was disabled; the LinkAja dependency manifest was
+unchanged.
+
 ## Schema Migration Process
 
 Schema DDL belongs only in the immutable SQL files under
@@ -656,6 +739,8 @@ Schema DDL belongs only in the immutable SQL files under
 | 011 | `monthly_google_status` | Audits monthly Google Sheets publication status. |
 | 012 | `row_scoped_source_current` | Scopes source currentness to exact file identity and transaction rows. |
 | 013 | `cell_purchase_account_scope` | Recognizes cell-owned Purchase Accounts under the cluster organization without changing transaction grain. |
+| 014 | `daily_fee_reconciliation_audit` | Stores per-load cell-versus-cluster fee totals and `RECONCILED` / `UNRECONCILED` status without blocking total mismatches. |
+| 015 | `daily_fee_reconciliation_view_recency` | Selects the most recently recorded audit result when an existing load is reprocessed. |
 
 The migration runner:
 
@@ -671,6 +756,12 @@ The migration runner:
 Never edit an applied migration file. Add a new numbered migration for any
 schema change. Do not create a competing schema through ad hoc SQL in a Kestra
 task.
+
+After migration 014 or 015 is applied, do not roll back to an application image
+that does not include the matching migration history. The migration runner
+rejects database versions unknown to that image; keep a schema-compatible
+runtime or use a separately approved, verified backup restore. Do not drop or
+rewrite the reconciliation audit as an automatic rollback.
 
 Migration 013 changes only the live transaction-base view. To roll it back,
 restore the prior `linkaja_transaction_base_v` definition from migration 004,
@@ -802,17 +893,15 @@ ORDER BY report_month, refreshed_at DESC;
 ## Production Database Setup
 
 The target deployment uses a dedicated `linkaja` database on the existing
-PostgreSQL instance; it does not add another container or volume. The last
-successful SSH source/config inspection, on 2026-11-24, found the remote daily
-and monthly LinkAja flows still use `FINPAY_DB_*`, and a sanitized check matched
-`SECRET_FINPAY_DB_NAME` to `finpay`. A read-only SSH reconnect attempt on
-2026-11-26 timed out, so that remains last-known configuration, not a current
-verification. The live database catalog, schema version, and LinkAja data
-location were not verified. The SSH target's Compose project is named
-`kestra-mmpp-local-20261020` and a `dev`-tagged task container was present, so
-confirm environment identity before production writes.
-
-The current worktree changes LinkAja to `LINKAJA_DB_*`. This is a proposed cutover and is not deployed to production.
+PostgreSQL instance; it does not add another container or volume. On
+2026-12-01, the remote workflow source read from the production host referenced
+`LINKAJA_DB_*`; a sanitized environment check found the required secret names
+and a database-name value matching `linkaja`. The registered Kestra revision,
+decoded connection values, live database catalog/schema version, privileges,
+and backup state remain unverified. The reported 2026-12-01 production run
+reached cell-fee reconciliation and failed before the persistence transaction
+committed. The new migration and non-blocking mismatch handling described here
+are still only in this worktree, not deployed.
 
 ### Database Provisioning
 
@@ -843,7 +932,7 @@ The LinkAja workflows read these Kestra secrets (namespace: `finance.linkaja`):
 | `LINKAJA_DB_PASSWORD` | Role password |
 
 The daily workflow `linkaja_fee_pipeline_v1` and monthly workflow `linkaja_monthly_materialization_v1` both use these secrets.
-With the Compose `env` secret provider, configure them as base64 `SECRET_LINKAJA_DB_*` variables in the protected `.env_encoded` file. The last sanitized inspection, on 2026-11-24, found no `SECRET_LINKAJA_DB_NAME` entry; the actual file was not modified, and its present state is unverified. The Kestra password and Docker secret `/run/secrets/linkaja_db_password` must decode to the same value.
+With the Compose `env` secret provider, configure them as base64 `SECRET_LINKAJA_DB_*` variables in the protected `.env_encoded` file. The 2026-12-01 sanitized check confirmed the key names and the `linkaja` database-name value, but did not verify the decoded values or connection. The Kestra password and Docker secret `/run/secrets/linkaja_db_password` must decode to the same value.
 
 ### Connection Helper
 
@@ -857,16 +946,15 @@ Tests use a dedicated disposable `LINKAJA_TEST_DSN`; they must not use the produ
 
 ### Cutover from FinPay Database
 
-The last inspected production source and encoded DB-name setting direct the
-active LinkAja flow to `finpay`; the registered Kestra revision and relation
-presence were not queried. The requested initial rollout is schema-only: existing
-LinkAja history, if present in `finpay`, remains there and the new `linkaja`
-database starts its reporting history at cutover. Historical continuity is not
-included; if it becomes a requirement, stop and approve a separate inventory,
-backup, and transfer/replay plan. Do not use an untested wildcard
-`pg_dump | psql` pipeline.
+The latest production workflow source read from disk references `LINKAJA_DB_*`,
+but the registered Kestra revision and target relation presence were not
+queried. The requested initial rollout is schema-only: existing LinkAja history,
+if present in `finpay`, remains there and the new `linkaja` database starts its
+reporting history at cutover. Historical continuity is not included; if it
+becomes a requirement, stop and approve a separate inventory, backup, and
+transfer/replay plan. Do not use an untested wildcard `pg_dump | psql` pipeline.
 
-After the target is verified and any approved migration is complete, configure `LINKAJA_DB_*`, deploy only the LinkAja flows, run a dry-run and one full canary, then reconcile database fees against Google Sheets. Do not switch or disable the active FinPay-targeted flow until the canary passes.
+After the target is verified and any approved migration is complete, configure `LINKAJA_DB_*`, deploy only the LinkAja flows, run a dry-run and one full canary, then reconcile database fees against Google Sheets. Do not switch or disable the currently registered LinkAja flow until the canary passes.
 
 ### Verification
 

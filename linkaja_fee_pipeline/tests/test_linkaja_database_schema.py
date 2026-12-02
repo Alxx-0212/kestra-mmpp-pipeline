@@ -9,6 +9,7 @@ from linkaja_fee_pipeline.migrations import (
     CURRENT_TRANSACTION_VIEW_COLUMN_ORDER,
     CURRENT_TRANSACTION_VIEW_COLUMNS,
     CURRENT_TRANSACTION_COLUMNS,
+    DAILY_FEE_RECONCILIATION_TABLE_COLUMNS,
     DASHBOARD_VIEW_COLUMNS,
     MONTHLY_FEE_SUMMARY_VIEW_COLUMNS,
     _load_migrations,
@@ -74,10 +75,64 @@ class LinkAjaDatabaseSchemaContractTest(unittest.TestCase):
 
         self.assertEqual(
             [migration.version for migration in migrations],
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
         )
-        self.assertEqual(latest_linkaja_schema_version(), 13)
+        self.assertEqual(latest_linkaja_schema_version(), 15)
         self.assertTrue(all(len(migration.checksum) == 64 for migration in migrations))
+
+    def test_daily_cell_fee_reconciliation_audit_is_versioned(self):
+        migration_path = (
+            Path(__file__).parents[1]
+            / "migrations"
+            / "014_daily_fee_reconciliation_audit.sql"
+        )
+        normalized = " ".join(
+            migration_path.read_text(encoding="utf-8").lower().split()
+        )
+
+        self.assertIn(
+            "linkaja_daily_fee_reconciliation_current_v",
+            DASHBOARD_VIEW_COLUMNS,
+        )
+        self.assertIn("create table linkaja_daily_fee_reconciliations", normalized)
+        self.assertEqual(
+            DAILY_FEE_RECONCILIATION_TABLE_COLUMNS,
+            {
+                "reconciliation_id",
+                "load_id",
+                "cluster_id",
+                "report_date",
+                "fee_metric",
+                "cluster_total",
+                "cell_total",
+                "difference",
+                "status",
+                "reason_code",
+                "cell_count",
+                "recorded_at",
+            },
+        )
+        self.assertIn("status in ('reconciled', 'unreconciled')", normalized)
+        self.assertIn("difference = cell_total - cluster_total", normalized)
+        self.assertIn("linkaja_daily_fee_reconciliation_current_v", normalized)
+
+    def test_reconciliation_current_view_uses_latest_audit_recording_time(self):
+        migration_path = (
+            Path(__file__).parents[1]
+            / "migrations"
+            / "015_daily_fee_reconciliation_view_recency.sql"
+        )
+        normalized = " ".join(
+            migration_path.read_text(encoding="utf-8").lower().split()
+        )
+
+        self.assertIn(
+            "create or replace view linkaja_daily_fee_reconciliation_current_v",
+            normalized,
+        )
+        self.assertIn("reconciliation.recorded_at desc", normalized)
+        self.assertIn("reconciliation.reconciliation_id desc", normalized)
+        self.assertNotIn("source.ingested_at desc", normalized)
 
     def test_final_transaction_schema_keeps_facts_not_report_amounts(self):
         self.assertIn("source_fee", CURRENT_TRANSACTION_COLUMNS)
@@ -103,6 +158,7 @@ class LinkAjaDatabaseSchemaContractTest(unittest.TestCase):
             set(DASHBOARD_VIEW_COLUMNS),
             {
                 "linkaja_daily_fee_reconciliation_v",
+                "linkaja_daily_fee_reconciliation_current_v",
                 "linkaja_withdrawal_events_v",
                 "linkaja_mandiri_settlement_cycles_v",
                 "linkaja_reconciliation_exceptions_v",

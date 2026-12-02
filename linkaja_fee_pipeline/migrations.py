@@ -302,9 +302,35 @@ LOAD_FRESHNESS_VIEW_COLUMNS = {
     "load_status",
 }
 
+DAILY_FEE_RECONCILIATION_TABLE_COLUMNS = {
+    "reconciliation_id",
+    "load_id",
+    "cluster_id",
+    "report_date",
+    "fee_metric",
+    "cluster_total",
+    "cell_total",
+    "difference",
+    "status",
+    "reason_code",
+    "cell_count",
+    "recorded_at",
+}
+
+DAILY_FEE_RECONCILIATION_CURRENT_VIEW_COLUMNS = (
+    DAILY_FEE_RECONCILIATION_TABLE_COLUMNS
+    | {
+        "source_file",
+        "source_start_date",
+        "source_end_date",
+    }
+)
+
 DASHBOARD_VIEW_COLUMNS = {
     "linkaja_daily_fee_reconciliation_v":
         DAILY_FEE_RECONCILIATION_VIEW_COLUMNS,
+    "linkaja_daily_fee_reconciliation_current_v":
+        DAILY_FEE_RECONCILIATION_CURRENT_VIEW_COLUMNS,
     "linkaja_withdrawal_events_v": WITHDRAWAL_EVENTS_VIEW_COLUMNS,
     "linkaja_mandiri_settlement_cycles_v":
         MANDIRI_SETTLEMENT_CYCLES_VIEW_COLUMNS,
@@ -354,6 +380,7 @@ CURRENT_INDEXES = {
     "linkaja_transactions_cluster_report_month_idx",
     "linkaja_transactions_materialization_idx",
     "linkaja_monthly_refreshes_cluster_month_idx",
+    "linkaja_daily_fee_reconciliations_current_idx",
 }
 
 CURRENT_TRANSACTION_CONSTRAINTS = {
@@ -376,6 +403,18 @@ CURRENT_MONTHLY_REFRESH_CONSTRAINTS = {
     "linkaja_monthly_refreshes_pkey",
     "linkaja_monthly_refreshes_report_month_check",
     "linkaja_monthly_refreshes_counts_check",
+}
+
+CURRENT_DAILY_FEE_RECONCILIATION_CONSTRAINTS = {
+    "linkaja_daily_fee_reconciliations_pkey",
+    "linkaja_daily_fee_reconciliations_load_fk",
+    "linkaja_daily_fee_reconciliations_run_metric_key",
+    "linkaja_daily_fee_reconciliations_metric_check",
+    "linkaja_daily_fee_reconciliations_status_check",
+    "linkaja_daily_fee_reconciliations_reason_check",
+    "linkaja_daily_fee_reconciliations_cell_count_check",
+    "linkaja_daily_fee_reconciliations_difference_check",
+    "linkaja_daily_fee_reconciliations_status_consistency_check",
 }
 
 CREATE_MIGRATION_TABLE_STATEMENT = f"""
@@ -525,6 +564,7 @@ def _schema_object_names(cursor, object_type: str) -> set[str]:
                   tablename = 'linkaja_raw_transactions'
                   OR tablename = 'linkaja_transactions'
                   OR tablename = 'linkaja_monthly_refreshes'
+                  OR tablename = 'linkaja_daily_fee_reconciliations'
               )
             """
         )
@@ -556,6 +596,8 @@ def _assert_current_business_schema(
         raise RuntimeError("LinkAja transaction table is missing")
     if not _relation_exists(cursor, "linkaja_monthly_refreshes"):
         raise RuntimeError("LinkAja monthly refresh table is missing")
+    if not _relation_exists(cursor, "linkaja_daily_fee_reconciliations"):
+        raise RuntimeError("LinkAja daily fee reconciliation table is missing")
     if not _relation_exists(cursor, "linkaja_transaction_base_v"):
         raise RuntimeError("LinkAja transaction base view is missing")
     if not _relation_exists(cursor, "linkaja_transactions_current_v"):
@@ -575,6 +617,13 @@ def _assert_current_business_schema(
     ):
         raise RuntimeError(
             "LinkAja monthly refresh table does not match the current schema"
+        )
+    if (
+        _table_columns(cursor, "linkaja_daily_fee_reconciliations")
+        != DAILY_FEE_RECONCILIATION_TABLE_COLUMNS
+    ):
+        raise RuntimeError(
+            "LinkAja daily fee reconciliation table does not match the current schema"
         )
     if (
         _table_columns(cursor, "linkaja_transaction_base_v")
@@ -627,6 +676,12 @@ def _assert_current_business_schema(
         cursor, "linkaja_transactions"
     ) != ("cluster_id", "transaction_id"):
         raise RuntimeError("LinkAja transaction table has an unexpected primary key")
+    if _primary_key_columns(
+        cursor, "linkaja_daily_fee_reconciliations"
+    ) != ("reconciliation_id",):
+        raise RuntimeError(
+            "LinkAja daily fee reconciliation table has an unexpected primary key"
+        )
 
     indexes = _schema_object_names(cursor, "index")
     missing_indexes = sorted(CURRENT_INDEXES - indexes)
@@ -657,6 +712,28 @@ def _assert_current_business_schema(
         raise RuntimeError(
             "LinkAja monthly refresh schema is missing constraints: "
             f"{missing_monthly_constraints}"
+        )
+
+    cursor.execute(
+        """
+        SELECT constraint_name
+        FROM information_schema.table_constraints
+        WHERE constraint_schema = current_schema()
+          AND table_name = %s
+        """,
+        ("linkaja_daily_fee_reconciliations",),
+    )
+    daily_reconciliation_constraints = {
+        str(row[0]) for row in cursor.fetchall()
+    }
+    missing_daily_reconciliation_constraints = sorted(
+        CURRENT_DAILY_FEE_RECONCILIATION_CONSTRAINTS
+        - daily_reconciliation_constraints
+    )
+    if missing_daily_reconciliation_constraints:
+        raise RuntimeError(
+            "LinkAja daily fee reconciliation schema is missing constraints: "
+            f"{missing_daily_reconciliation_constraints}"
         )
 
 

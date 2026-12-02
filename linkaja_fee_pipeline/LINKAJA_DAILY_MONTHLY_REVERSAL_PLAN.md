@@ -1,6 +1,11 @@
 # LinkAja Daily Evidence and Monthly Finalization Plan
 
-Status: approved design plan; runtime implementation pending.
+Status: approved design plan; monthly-finalization runtime implementation pending.
+
+The daily cell-fee reconciliation audit is implemented separately by migration
+014. It records per-load cluster/cell fee totals and `UNRECONCILED` status for
+fee-total mismatches; it does not implement source-coverage gates, monthly
+evidence cutoffs, preview approvals, or finalization waivers.
 
 This plan defines how LinkAja should retain daily platform evidence and manually
 produce a reversal-aware finalized result each month. It supplements the current
@@ -295,6 +300,8 @@ Add immutable migrations for:
 |---|---|
 | `linkaja_source_loads` | Versioned source generations and coverage. |
 | `linkaja_ledger_versions` | Append-only normalized ledger evidence. |
+| `linkaja_daily_fee_reconciliations` | Per-load cluster/cell fee totals, difference, and status for daily affected dates. |
+| `linkaja_daily_fee_reconciliation_current_v` | Latest daily reconciliation status per cluster, date, and fee metric. |
 | `linkaja_reversal_edges_current_v` | Current exact-ID reversal edges and states. |
 | `linkaja_source_expectations` | Required source bundle/range coverage. |
 | `linkaja_monthly_impacts` | Late/corrected evidence affecting published months. |
