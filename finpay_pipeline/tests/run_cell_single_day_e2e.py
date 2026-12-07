@@ -223,11 +223,11 @@ def prepare() -> None:
     secret_entries = {
         "SECRET_DIGIPOS_PASSWORD": base64.b64encode(digipos_password).decode("ascii"),
         "SECRET_GCP_SA_KEY": base64.b64encode(google_json).decode("ascii"),
-        "SECRET_FINPAY_DB_HOST": b64(PG_ALIAS),
-        "SECRET_FINPAY_DB_PORT": b64("5432"),
-        "SECRET_FINPAY_DB_NAME": b64(DB_NAME),
-        "SECRET_FINPAY_DB_USER": b64(DB_USER),
-        "SECRET_FINPAY_DB_PASSWORD": b64(app_password),
+        "SECRET_FINPAY_TXN_DB_HOST": b64(PG_ALIAS),
+        "SECRET_FINPAY_TXN_DB_PORT": b64("5432"),
+        "SECRET_FINPAY_TXN_DB_NAME": b64(DB_NAME),
+        "SECRET_FINPAY_TXN_DB_USER": b64(DB_USER),
+        "SECRET_FINPAY_TXN_DB_PASSWORD": b64(app_password),
         "KESTRA_BASIC_AUTH_USERNAME": "finpay-e2e",
         "KESTRA_BASIC_AUTH_PASSWORD": kestra_password,
     }

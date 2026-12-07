@@ -186,14 +186,23 @@ publication and production promotion require explicit approval.
    and never direct test cleanup at production databases or workbooks.
 3. Before changing existing data, stop competing writers and take external,
    checksum-verified DB and Sheet backups with tested restore instructions.
-4. Under approved bootstrap credentials, explicitly apply
-   `migrations/003_finpay_cell_reporting_v1.sql` for cells. Legacy daily has its
-   separately documented migration. Do not run monthly/other-domain migrations
-   for a cell release. Do not turn bootstrap credentials into task credentials.
-5. Verify runtime-role table/schema privileges; do not use a superuser. Use
+4. For the fresh FinPay pipeline target, verify `current_database() = 'finpay_txn'`
+   and `current_user = 'finpay_txn'` before applying schema. Apply the migrations
+   required by enabled workflows: `001_finpay_daily_source_evidence.sql` for daily
+   processing and `002_finpay_monthly_model.sql` when monthly processing is
+   enabled. When cell workflows are enabled, apply `003_finpay_cell_reporting_v1.sql`
+   followed by `006_finpay_txn_runtime_privileges_v1.sql`. Retain
+   `001_finpay_transaction_model_legacy_compat.sql` for compatibility/rollback.
+   Migrations 004/005 are historical and guarded to `finpay`; do not apply them to
+   `finpay_txn`. Keep `finpay` and its Top-Up/Telegram data untouched. Do not turn
+   bootstrap credentials into task credentials.
+5. Verify `finpay_txn` is the current target and check table/schema privileges; do
+   not use a superuser. Compose provisions `finpay_txn` as owner and the workflow
+   currently reuses it, so it retains owner-level privileges. Use
    secret-file/service-based DB authentication, not passwords in CLI arguments.
-6. Supply Kestra secrets `DIGIPOS_PASSWORD`, `FINPAY_DB_HOST`, `FINPAY_DB_PORT`,
-   `FINPAY_DB_NAME`, `FINPAY_DB_USER`, `FINPAY_DB_PASSWORD`, `GCP_SA_KEY`,
+6. Supply Kestra secrets `DIGIPOS_PASSWORD`, `FINPAY_TXN_DB_HOST`,
+   `FINPAY_TXN_DB_PORT`, `FINPAY_TXN_DB_NAME`, `FINPAY_TXN_DB_USER`,
+   `FINPAY_TXN_DB_PASSWORD`, `GCP_SA_KEY`,
    `FINPAY_CELL_SPREADSHEET_NAME`, `FINPAY_CELL_WRITER_EMAIL`, and
    `FINPAY_CELL_FINANCE_EMAILS`. An optional
     `FINPAY_CELL_WORKSHEET_IDS` JSON map can pin role IDs; to use that secret, set

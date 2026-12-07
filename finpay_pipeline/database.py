@@ -151,8 +151,8 @@ FINPAY_DB_LABEL_COLUMNS = {
 def postgres_dsn_from_env(prefix: str = "FINPAY_DB_") -> str:
     host = os.environ.get(f"{prefix}HOST", "localhost")
     port = os.environ.get(f"{prefix}PORT", "5432")
-    dbname = os.environ.get(f"{prefix}NAME", "finpay")
-    user = os.environ.get(f"{prefix}USER", "finpay")
+    dbname = os.environ.get(f"{prefix}NAME", "finpay_txn")
+    user = os.environ.get(f"{prefix}USER", "finpay_txn")
     password = os.environ.get(f"{prefix}PASSWORD", "")
     return (
         f"host={host} port={port} dbname={dbname} user={user} "

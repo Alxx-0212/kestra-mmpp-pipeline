@@ -169,7 +169,9 @@ publish_cell_four_tabs -> requested Summary date block
 ```
 
 Day and bulk workflows run the read-only database preflight before DigiPOS
-acquisition when `dry_run=false`, using the existing `FINPAY_DB_*` secrets. When
+acquisition when `dry_run=false`, using Kestra `FINPAY_TXN_DB_*` secrets mapped
+to the package runtime's `FINPAY_DB_*` environment. `finpay` remains the shared
+Top-Up/Telegram database; this package's target is `finpay_txn`. When
 Sheets output is enabled, a target preflight runs before acquisition. It verifies
 the configured workbook and role tabs, creating a name-only workbook or missing
 role tabs when needed; only a new workbook is shared with configured Finance
@@ -524,19 +526,21 @@ sources supersede rather than delete evidence. Do not persist source `No` or
 introduce surrogate IDs. Existing automatic compatibility-schema reconciliation
 is legacy behavior, not permission to add implicit migrations.
 
-Daily initialization applies only `001_finpay_daily_source_evidence.sql`;
-monthly initialization additionally applies `002_finpay_monthly_model.sql`.
-Retain `001_finpay_transaction_model_legacy_compat.sql` for compatibility/rollback.
-Cell migration `003_finpay_cell_reporting_v1.sql` remains explicit and never applies
-as an ordinary write side effect. Follow it with
-`004_finpay_cell_remove_publication_state.sql` only after separate approval and a
-verified backup of the exact `finpay` database; migration 004 drops obsolete
-publication, target-operation, manual-reset, and dirty-date tables. Then apply
-`005_finpay_cell_runtime_privileges_v1.sql` to grant the `finpay` runtime role only
-the schema/table privileges checked by `preflight_cell_database`; it grants no
-DELETE or DDL privileges. Verify the runtime role against the migration before
-acquisition. Empty verified cell-days may supersede current data; incomplete or
-failed downloads must not clear it.
+Daily initialization applies `001_finpay_daily_source_evidence.sql`; monthly
+processing additionally applies `002_finpay_monthly_model.sql`. Retain
+`001_finpay_transaction_model_legacy_compat.sql` for compatibility/rollback.
+For a fresh `finpay_txn` target, apply the schemas required by the enabled flows
+while connected as `finpay_txn`. Apply `003_finpay_cell_reporting_v1.sql` and
+`006_finpay_txn_runtime_privileges_v1.sql` only when cell workflows are enabled;
+006 requires the cell relations from 003. Migration 006 checks the target database
+and role, refuses non-empty retired publication state, removes the empty legacy
+state tables, and grants the cell runtime privileges.
+Compose provisions `finpay_txn` as the database owner and the current Kestra
+workflows reuse that role; the object grants do not remove owner-level privileges.
+Migrations 004/005 remain historical migrations guarded to `finpay`; do not run
+them on `finpay_txn` or as part of this cutover. No business history is copied
+from `finpay`: reprocess it from its validated source exports into the fresh
+transaction database. Incomplete or failed downloads must not clear current data.
 
 Cell database state is split by purpose:
 
@@ -576,12 +580,13 @@ isolated test, pass the verified test-copy ID and the Finance editor identities
 already granted access, without changing secrets or workbook sharing.
 
 Before a production backfill, take a verified external backup and baseline
-counts, verify the pipeline role's schema/table privileges, and initialize only
-the daily evidence schema. Run a dry-run canary, then one approved DB/Sheet
+counts, then initialize schemas by workflow: daily requires 001, monthly also
+requires 002, and cell requires 003 plus 006. Verify the target role's schema/table
+privileges before processing. Run a dry-run canary, then one approved DB/Sheet
 canary with parity and rerun checks before the chronological batch. Verify source
 coverage and retained generations afterward; keep monthly publication disabled.
 
-Credentials remain in Kestra secrets: `DIGIPOS_PASSWORD`, `FINPAY_DB_*`, and
+Credentials remain in Kestra secrets: `DIGIPOS_PASSWORD`, `FINPAY_TXN_DB_*`, and
 `GCP_SA_KEY`; legacy alerts also use Telegram secrets. Never place passwords,
 tokens, service-account keys, or source rows in inputs, logs, code, or Git.
 Rotate the historically exposed standalone scraper credential before enabling

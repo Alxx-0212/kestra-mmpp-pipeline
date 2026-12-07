@@ -250,11 +250,11 @@ tasks:
       ISO_DATE: "{{ outputs.parse_and_resolve.vars.iso_date }}"
       LOAD_ID: "{{ execution.id }}"
       SOURCE_FILE_NAME: "{{ outputs.parse_and_resolve.vars.filename }}"
-      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
     script: |
       import os, sys, pandas as pd
       sys.path.insert(0, "/app")
@@ -401,11 +401,11 @@ tasks:
         env:
           CLUSTER_ID: "{{ outputs.parse_and_resolve.vars.cluster_id }}"
           ISO_DATE: "{{ outputs.parse_and_resolve.vars.iso_date }}"
-          FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-          FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-          FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-          FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-          FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+          FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+          FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+          FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+          FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+          FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
         script: |
           import os, sys, pandas as pd
           sys.path.insert(0, "/app")
@@ -638,11 +638,11 @@ tasks:
                     env:
                       CLUSTER_ID: "{{ outputs.parse_and_resolve.vars.cluster_id }}"
                       ISO_DATE: "{{ outputs.parse_and_resolve.vars.iso_date }}"
-                      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-                      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-                      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-                      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-                      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+                      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+                      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+                      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+                      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+                      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
                     script: |
                       import os, sys, pandas as pd
                       sys.path.insert(0, "/app")
@@ -791,11 +791,11 @@ tasks:
                     env:
                       CLUSTER_ID: "{{ outputs.parse_and_resolve.vars.cluster_id }}"
                       ISO_DATE: "{{ outputs.parse_and_resolve.vars.iso_date }}"
-                      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-                      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-                      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-                      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-                      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+                      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+                      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+                      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+                      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+                      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
                     script: |
                       import os, sys, pandas as pd
                       sys.path.insert(0, "/app")
@@ -969,11 +969,11 @@ tasks:
                     env:
                       CLUSTER_ID: "{{ outputs.parse_and_resolve.vars.cluster_id }}"
                       ISO_DATE: "{{ outputs.parse_and_resolve.vars.iso_date }}"
-                      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-                      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-                      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-                      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-                      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+                      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+                      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+                      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+                      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+                      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
                     script: |
                       import os, sys, pandas as pd
                       sys.path.insert(0, "/app")

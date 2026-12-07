@@ -12,7 +12,7 @@ from unittest.mock import Mock
 from finpay_pipeline.cell_contracts import configured_cells, fingerprint
 from finpay_pipeline.cell_database import (
     CELL_MIGRATION, CELL_STATE_RETIREMENT_MIGRATION, CELL_RUNTIME_PRIVILEGE_MIGRATION,
-    CellDatabaseTarget, CellStore, cell_publication_session,
+    CELL_TXN_FINALIZATION_MIGRATION, CellDatabaseTarget, CellStore, cell_publication_session,
     preflight_cell_database, prepare_cell_day, safe_cell_database_error, validate_cluster_batch,
 )
 
@@ -619,6 +619,34 @@ class CellDatabaseTests(unittest.TestCase):
                 self.assertIn(statement, ddl)
         self.assertNotIn("GRANT ALL", ddl.upper())
         self.assertNotIn("DROP TABLE", ddl.upper())
+
+    def test_txn_migration_is_target_guarded_and_removes_publication_state(self):
+        ddl = CELL_TXN_FINALIZATION_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("current_database() <> 'finpay_txn'", ddl)
+        self.assertIn("current_user <> 'finpay_txn'", ddl)
+        for table in (
+            "finpay_cell_publications_v1",
+            "finpay_cell_publication_dates_v1",
+            "finpay_cell_target_operations_v1",
+            "finpay_cell_manual_resets_v1",
+            "finpay_cell_dirty_dates_v1",
+        ):
+            self.assertIn(f"DROP TABLE IF EXISTS public.{table}", ddl)
+        self.assertIn(
+            "GRANT SELECT, INSERT, UPDATE ON TABLE public.finpay_cell_current_v1 TO finpay_txn",
+            ddl,
+        )
+        self.assertIn("to_regclass('public.finpay_topup_txn') IS NOT NULL", ddl)
+        self.assertIn("Top-Up tables must remain in finpay", ddl)
+
+    def test_txn_finalization_locks_retired_state_before_empty_check(self):
+        ddl = CELL_TXN_FINALIZATION_MIGRATION.read_text(encoding="utf-8")
+        lock_statement = "LOCK TABLE public.%I IN ACCESS EXCLUSIVE MODE"
+        empty_check = "SELECT EXISTS (SELECT 1 FROM public.%I LIMIT 1)"
+
+        self.assertIn(lock_statement, ddl)
+        self.assertLess(ddl.index(lock_statement), ddl.index(empty_check))
 
 
 if __name__ == "__main__":

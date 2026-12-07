@@ -10,6 +10,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
+from finpay_pipeline.database import postgres_dsn_from_env
+from finpay_pipeline.cell_format.settings import database_target
+
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = REPOSITORY_ROOT / "finpay_pipeline" / "workflows" / "finpay_pipeline.yml"
@@ -63,11 +66,11 @@ EXPECTED_ARTIFACTS = {
 }
 
 EXPECTED_SECRETS = {
-    "FINPAY_DB_HOST",
-    "FINPAY_DB_NAME",
-    "FINPAY_DB_PASSWORD",
-    "FINPAY_DB_PORT",
-    "FINPAY_DB_USER",
+    "FINPAY_TXN_DB_HOST",
+    "FINPAY_TXN_DB_NAME",
+    "FINPAY_TXN_DB_PASSWORD",
+    "FINPAY_TXN_DB_PORT",
+    "FINPAY_TXN_DB_USER",
     "FINPAY_MANDIRI_EDITOR_EMAILS",
     "FINPAY_PROTECTION_EDITOR_EMAILS",
     "FINPAY_SPREADSHEET_LOCALE",
@@ -206,6 +209,68 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         self.assertEqual(images, {"finpay-pipeline:3.11"})
         self.assertEqual(artifacts, EXPECTED_ARTIFACTS)
         self.assertEqual(secrets, EXPECTED_SECRETS)
+
+    def test_finpay_workflows_use_txn_secrets_and_topup_keeps_finpay(self):
+        workflow_dir = REPOSITORY_ROOT / "finpay_pipeline" / "workflows"
+        stale_refs = [
+            path.name for path in sorted(workflow_dir.glob("*.yml"))
+            if "secret('FINPAY_DB_" in path.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(stale_refs, [])
+
+        topup_workflows = sorted(
+            (REPOSITORY_ROOT / "finpay_topup_pipeline" / "workflows").glob("*.yml")
+        )
+        topup_text = "\n".join(path.read_text(encoding="utf-8") for path in topup_workflows)
+        self.assertIn("secret('FINPAY_DB_NAME')", topup_text)
+        self.assertNotIn("secret('FINPAY_TXN_DB_NAME')", topup_text)
+
+        compose_text = (REPOSITORY_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        env_text = (REPOSITORY_ROOT / ".env.example").read_text(encoding="utf-8")
+        telegram = re.search(
+            r"(?ms)^  telegram-bot:\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)",
+            compose_text,
+        )
+        self.assertIsNotNone(telegram)
+        self.assertIn("FINPAY_DB_NAME: ${FINPAY_DB_NAME}", telegram.group(1))
+        self.assertNotIn("FINPAY_TXN_DB_NAME", telegram.group(1))
+        self.assertIn("FINPAY_DB_NAME: ${FINPAY_DB_NAME}", compose_text)
+        self.assertIn("FINPAY_TXN_DB_NAME: ${FINPAY_TXN_DB_NAME}", compose_text)
+        self.assertIn("FINPAY_DB_NAME=finpay", env_text)
+        self.assertIn("FINPAY_TXN_DB_NAME=finpay_txn", env_text)
+        self.assertIn("export SECRET_FINPAY_DB_HOST=cG9zdGdyZXM=", compose_text)
+        self.assertIn("export SECRET_FINPAY_TXN_DB_HOST=cG9zdGdyZXM=", compose_text)
+
+    def test_cell_reporting_compatibility_flows_receive_explicit_txn_target(self):
+        workflow_dir = REPOSITORY_ROOT / "finpay_pipeline" / "workflows"
+        for filename in ("finpay_cell_reporting_v1.yml", "finpay_cell_reporting_v2.yml"):
+            with self.subTest(filename=filename):
+                text = (workflow_dir / filename).read_text(encoding="utf-8")
+                for name in ("HOST", "PORT", "NAME", "USER"):
+                    self.assertIn(
+                        f"FINPAY_DB_{name}: \"{{{{ inputs.dry_run ? '' : secret('FINPAY_TXN_DB_{name}') }}}}\"",
+                        text,
+                    )
+                self.assertIn(
+                    "CELL_DB_PASSWORD: \"{{ inputs.dry_run ? '' : secret('FINPAY_TXN_DB_PASSWORD') }}\"",
+                    text,
+                )
+
+    def test_legacy_dsn_default_targets_finpay_txn(self):
+        with patch.dict(os.environ, {}, clear=True):
+            dsn = postgres_dsn_from_env()
+        self.assertIn("dbname=finpay_txn", dsn)
+        self.assertIn("user=finpay_txn", dsn)
+
+    def test_txn_cell_finalization_is_conditional_on_cell_schema(self):
+        readme = (REPOSITORY_ROOT / "finpay_pipeline" / "README.md").read_text(
+            encoding="utf-8",
+        )
+        replication = (REPOSITORY_ROOT / "finpay_pipeline" / "PRODUCTION_REPLICATION.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("only when cell workflows are enabled", readme.lower())
+        self.assertIn("when cell workflows are enabled", replication.lower())
 
     def test_every_workflow_import_is_in_the_public_api(self):
         workflow_imports = _workflow_imports(_workflow_text())
@@ -645,10 +710,13 @@ class FinPayWorkflowContractTest(unittest.TestCase):
                 self.assertIn(expected_network, task)
                 for name in ("HOST", "PORT", "NAME", "USER", "PASSWORD"):
                     self.assertIn(
-                        f"FINPAY_DB_{name}: \"{{{{ secret('FINPAY_DB_{name}') }}}}\"",
+                        f"FINPAY_DB_{name}: \"{{{{ secret('FINPAY_TXN_DB_{name}') }}}}\"",
                         task,
                     )
-                self.assertIn("from finpay_pipeline.cell_format.settings import database_target", task)
+                self.assertIn(
+                    "from finpay_pipeline.cell_format.settings import database_target",
+                    task,
+                )
                 self.assertIn("from finpay_pipeline.cell_database import preflight_cell_database", task)
                 self.assertIn("target = database_target()", task)
                 self.assertRegex(
@@ -779,7 +847,9 @@ class FinPayMonthlyWorkflowContractTest(unittest.TestCase):
             r"maxInterval: PT60S\s+maxAttempts: 3",
         )
         for name in ("HOST", "PORT", "NAME", "USER", "PASSWORD"):
-            self.assertIn(f"FINPAY_DB_{name}: \"{{{{ secret('FINPAY_DB_{name}') }}}}\"", task)
+            self.assertIn(
+                f"FINPAY_DB_{name}: \"{{{{ secret('FINPAY_TXN_DB_{name}') }}}}\"", task,
+            )
         self.assertNotIn("networkMode: host", task)
 
 

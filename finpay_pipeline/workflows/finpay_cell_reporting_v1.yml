@@ -45,7 +45,11 @@ tasks:
       DRY_RUN: "{{ inputs.dry_run }}"
       WRITE_GSHEET: "{{ inputs.write_gsheet }}"
       CONFIGURATION_ONLY: "{{ inputs.configuration_only }}"
-      CELL_DB_PASSWORD: "{{ inputs.dry_run ? '' : secret('FINPAY_DB_PASSWORD') }}"
+      FINPAY_DB_HOST: "{{ inputs.dry_run ? '' : secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ inputs.dry_run ? '' : secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ inputs.dry_run ? '' : secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ inputs.dry_run ? '' : secret('FINPAY_TXN_DB_USER') }}"
+      CELL_DB_PASSWORD: "{{ inputs.dry_run ? '' : secret('FINPAY_TXN_DB_PASSWORD') }}"
       CELL_GOOGLE_KEY: "{{ (inputs.dry_run or not inputs.write_gsheet) ? '' : secret('GCP_SA_KEY') }}"
     outputFiles:
       - cell_prepared.json

@@ -104,11 +104,11 @@ tasks:
       maxAttempts: 6
     runIf: "{{ inputs.dry_run == false }}"
     env:
-      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
     script: |
       import os
       from kestra import Kestra
@@ -229,11 +229,11 @@ tasks:
     env:
       PREPARED_SHA256: "{{ outputs.preprocess_cell_cluster_day.vars.prepared_sha256 }}"
       DRY_RUN: "{{ inputs.dry_run }}"
-      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
     script: |
       import os
       from kestra import Kestra
@@ -269,11 +269,11 @@ tasks:
     env:
       REPORT_DATE: "{{ inputs.report_date }}"
       CLUSTER_ID: "{{ inputs.cluster_id }}"
-      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
       GCP_SA_KEY: "{{ secret('GCP_SA_KEY') }}"
       CELL_FORMAT_SPREADSHEET_ID: "{{ inputs.cell_spreadsheet_id }}"
       CELL_FORMAT_SPREADSHEET_NAME: "{{ inputs.cell_spreadsheet_name }}"

@@ -1132,9 +1132,9 @@ def render_remaining_flow():
         "    env:\n"
         "      FINPAY_DB_HOST: 127.0.0.1\n"
         "      FINPAY_DB_PORT: 56405\n"
-        "      FINPAY_DB_NAME: \"{{ secret('FINPAY_DB_NAME') }}\"\n"
-        "      FINPAY_DB_USER: \"{{ secret('FINPAY_DB_USER') }}\"\n"
-        "      FINPAY_DB_PASSWORD: \"{{ secret('FINPAY_DB_PASSWORD') }}\"\n"
+        "      FINPAY_DB_NAME: \"{{ secret('FINPAY_TXN_DB_NAME') }}\"\n"
+        "      FINPAY_DB_USER: \"{{ secret('FINPAY_TXN_DB_USER') }}\"\n"
+        "      FINPAY_DB_PASSWORD: \"{{ secret('FINPAY_TXN_DB_PASSWORD') }}\"\n"
         "      GCP_SA_KEY: \"{{ secret('GCP_SA_KEY') }}\"\n"
     )
     yaml += "    script: |\n" + "".join("      " + line + "\n" for line in code)

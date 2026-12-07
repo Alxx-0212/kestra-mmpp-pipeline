@@ -75,11 +75,11 @@ tasks:
       - finpay_monthly_categories.csv
       - finpay_monthly_exceptions.json
     env:
-      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
       CLUSTER_ID: "{{ inputs.cluster_id }}"
       REPORT_MONTH: "{{ inputs.report_month }}"
       CALCULATION_CUTOFF: "{{ inputs.calculation_cutoff }}"
@@ -228,11 +228,11 @@ tasks:
     outputFiles:
       - finpay_google_write_result.json
     env:
-      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
       SECRET_GCP_SA_KEY: "{{ secret('GCP_SA_KEY') }}"
       TARGET_SPREADSHEET: "Salinan dari Monitoring Finpay & LinkAja"
       TARGET_WORKSHEET: "FINPAY MONTHLY - {{ inputs.cluster_id }}"
@@ -303,11 +303,11 @@ tasks:
       finpay_google_write_result.json: "{{ outputs.write_finpay_monthly_google_sheet.outputFiles['finpay_google_write_result.json'] }}"
       finpay_monthly_result.json: "{{ outputs.calculate_and_optionally_publish_month.outputFiles['finpay_monthly_result.json'] }}"
     env:
-      FINPAY_DB_HOST: "{{ secret('FINPAY_DB_HOST') }}"
-      FINPAY_DB_PORT: "{{ secret('FINPAY_DB_PORT') }}"
-      FINPAY_DB_NAME: "{{ secret('FINPAY_DB_NAME') }}"
-      FINPAY_DB_USER: "{{ secret('FINPAY_DB_USER') }}"
-      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_DB_PASSWORD') }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
     script: |
       import json
       import os

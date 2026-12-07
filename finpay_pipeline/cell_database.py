@@ -27,6 +27,9 @@ CELL_STATE_RETIREMENT_MIGRATION = (
 CELL_RUNTIME_PRIVILEGE_MIGRATION = (
     Path(__file__).parent / "migrations/005_finpay_cell_runtime_privileges_v1.sql"
 )
+CELL_TXN_FINALIZATION_MIGRATION = (
+    Path(__file__).parent / "migrations/006_finpay_txn_runtime_privileges_v1.sql"
+)
 
 
 def _json(value) -> str:
