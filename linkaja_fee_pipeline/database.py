@@ -235,8 +235,9 @@ def _fee_rows(query_rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
             EXPECTED_FEE_HEADER: decimal_to_sheet_value(expected_fee),
             IN_CLUSTER_FEE_HEADER: decimal_to_sheet_value(in_cluster_fee),
             TOTAL_FEE_HEADER: decimal_to_sheet_value(expected_fee + in_cluster_fee),
-            SOURCE_ROWS_HEADER: int(row[4] or 0),
-            SOURCE_FILE_HEADER: str(row[5] or ""),
+            "IN-CLUSTER MISSING FEE TRANSACTION COUNT": int(row[4] or 0),
+            SOURCE_ROWS_HEADER: int(row[5] or 0),
+            SOURCE_FILE_HEADER: str(row[6] or ""),
         })
     return rows
 

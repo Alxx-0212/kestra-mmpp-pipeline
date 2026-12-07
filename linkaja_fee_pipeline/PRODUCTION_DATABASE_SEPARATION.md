@@ -2,7 +2,8 @@
 
 ## Status
 
-**The reconciliation update is implemented in this worktree; it is not deployed.**
+**The reconciliation audit and gross daily fee update are implemented in this
+worktree; neither is deployed.**
 The authorized isolated replay on 2026-11-26 rewrote the shared LinkAja
 worksheet, but its values matched the pre-run digest and its tab was retained.
 No production deployment was performed by this change. The user-reported
@@ -48,7 +49,8 @@ replay of the production CSV.
 
 ## Exact Failed-Run CSV Replay (2026-12-02)
 
-The exact three manifest inputs were replayed twice through a temporary Kestra
+This is historical evidence from the pre-gross daily formula. The exact three
+manifest inputs were replayed twice through a temporary Kestra
 `v1.3.26` clone using only the validation and PostgreSQL persistence tasks. The
 replay database was `linkaja_replay_test_20261202`, separate from both the
 existing `linkaja` database and the integration-test database. All six
@@ -61,13 +63,13 @@ matched the failed-run manifest. The six mismatches, including the reported
 `422180` / 2026-10-24 case, are listed in the canonical
 [LinkAja README](README.md#exact-failed-run-csv-replay-2026-12-02).
 
-The analysis traced the 20 missing cell counts to active completed in-cluster
+The analysis traced the 20 missing cell counts under the old formula to active completed in-cluster
 transactions with one source row each: `Fee` is absent, `Parent Organization`
-is the cluster, and `Organization` identifies the child cell.
-Cluster calculation counts the scenario at Rp20 per active transaction, while
-the cell query requires a positive `Fee` and maps via `Parent Organization`.
-This is an eligibility/attribution mismatch, not an arithmetic error. The cell
-calculation and Sheet output were not changed.
+is the cluster, and `Organization` identifies the child cell. The old cluster
+calculation counted the scenario at Rp20 per active transaction, while the old
+cell query required positive `Fee` and mapped via `Parent Organization`. The
+gross daily implementation recorded in the README replaces that formula; this
+historical test database still contains the old replay results.
 
 | Cluster | Source rows | SHA-256 |
 |---|---:|---|
@@ -85,6 +87,26 @@ Dockerfile build was not completed with network access disabled.
 This is local behavior evidence only. The registered production revision, live
 `linkaja` catalog/schema, grants, and backup state remain unverified. No
 production migration or deployment occurred.
+
+## Gross Daily Fee Validation (2026-12-05)
+
+The current worktree calculates daily Rp200 gross expected fees from completed
+original transactions whose aggregated Purchase Account credit is positive and in-cluster amounts
+as the sum of recorded Fee values on completed original source rows. Daily
+results do not deduct reversals; the monthly calculation is unchanged. Blank
+in-cluster fees are not imputed and the execution result reports original
+transactions with no recorded Fee. No schema migration was needed.
+
+All 32 October files, including 1,414,227 source rows, were loaded into the
+dedicated local database `linkaja_oct_gross_test_20261205` using the current
+PostgreSQL persistence function. The current calculations matched all 248
+cluster-date totals and the full cell layout in the local October Excel
+reference: Rp49,512,000 gross expected out-cluster and Rp8,438,820 recorded
+in-cluster; 20 originals had no recorded in-cluster Fee. Current audit results
+were reconciled for both fee metrics, and no monthly snapshots were written.
+This was not a Kestra server execution and made no Google Sheets calls or
+writes. The full LinkAja suite passed 110 tests with zero skips; checked-in
+flows validated with Kestra 1.3.26. Production remains untouched.
 
 ## Isolated Two-Pass Replay Evidence (2026-11-26)
 
@@ -123,7 +145,7 @@ stop and approve a separate transfer/replay plan before switching the writer.
 
 ## Production Preflight (Read-Only)
 
-Before deploying the new reconciliation migration, verify the database selected
+Before deploying the current LinkAja workflow/image, verify the database selected
 by the **registered Kestra flow revision**. The latest remote source file
 references `LINKAJA_DB_*`, but do not infer the registered revision or active
 database from the file or `.env_encoded` alone.
@@ -189,7 +211,8 @@ recorded.
 - The worktree DSN helper and daily/monthly flows use `LINKAJA_DB_*`.
 - Migration 014 records daily cell-versus-cluster totals and status. A mismatch
   is non-blocking; raw persistence and its reconciliation audit commit together.
-  The daily Sheet writer and its values/layout are unchanged.
+  The Sheet renderer and layout are unchanged; daily values follow the gross
+  raw-fee calculation.
 - Migration 015 makes the current audit view follow the latest audit write when
   an existing load is reprocessed. A runtime used after either migration must
   recognize all migration versions recorded in the database.

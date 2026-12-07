@@ -152,55 +152,94 @@ OR EXISTS (
 """
 
 
+DAILY_GROSS_FEE_ROWS_CTES = """
+outbound_purchase_rows AS (
+    SELECT
+        raw.finalized_date AS report_date,
+        raw.cluster_id,
+        raw.transaction_id,
+        SUBSTRING(
+            BTRIM(raw.organization)
+            FROM '^([0-9]+)[[:space:]]*-'
+        ) AS cell_id,
+        raw.credit AS company_credit
+    FROM linkaja_raw_transactions AS raw
+    WHERE raw.cluster_id = %(cluster_id)s
+      AND raw.finalized_date = ANY(%(report_dates)s::DATE[])
+      AND LOWER(BTRIM(COALESCE(raw.transaction_status, ''))) = 'completed'
+      AND NULLIF(BTRIM(raw.original_transaction_id), '') IS NULL
+      AND raw.transaction_scenario = 'Digipos B2B Transfer'
+      AND (
+          raw.organization = raw.top_organization
+          OR SUBSTRING(
+              BTRIM(raw.parent_organization)
+              FROM '^([0-9]+)[[:space:]]*-'
+          ) = SUBSTRING(
+              BTRIM(raw.top_organization)
+              FROM '^([0-9]+)[[:space:]]*-'
+          )
+      )
+      AND POSITION(
+          'organization mfs purchase account' IN LOWER(raw.account)
+      ) > 0
+), outbound_fee_rows AS (
+    SELECT
+        report_date,
+        cluster_id,
+        transaction_id,
+        MAX(cell_id) AS cell_id,
+        SUM(company_credit) AS company_credit
+    FROM outbound_purchase_rows
+    GROUP BY report_date, cluster_id, transaction_id
+    HAVING SUM(company_credit) > 0
+), in_cluster_fee_rows AS (
+    SELECT
+        raw.finalized_date AS report_date,
+        raw.cluster_id,
+        raw.transaction_id,
+        SUBSTRING(
+            BTRIM(raw.parent_organization)
+            FROM '^([0-9]+)[[:space:]]*-'
+        ) AS parent_cell_id,
+        raw.fee
+    FROM linkaja_raw_transactions AS raw
+    WHERE raw.cluster_id = %(cluster_id)s
+      AND raw.finalized_date = ANY(%(report_dates)s::DATE[])
+      AND LOWER(BTRIM(COALESCE(raw.transaction_status, ''))) = 'completed'
+      AND NULLIF(BTRIM(raw.original_transaction_id), '') IS NULL
+      AND raw.transaction_scenario = 'Digipos B2B Transfer In Cluster'
+)
+"""
+
+
 CELL_FEE_SUMMARY_STATEMENT = f"""
-WITH {CELL_ORGANIZATIONS_CTE}, report_dates AS (
+WITH {CELL_ORGANIZATIONS_CTE},
+{DAILY_GROSS_FEE_ROWS_CTES},
+report_dates AS (
     SELECT UNNEST(%(report_dates)s::DATE[]) AS report_date
 ), outbound_fees AS (
     SELECT
-        transactions.report_date,
-        transactions.cluster_id,
+        outbound_rows.report_date,
+        outbound_rows.cluster_id,
         cells.cell_id,
-        COUNT(DISTINCT transactions.transaction_id)
+        COUNT(DISTINCT outbound_rows.transaction_id)
             * %(expected_fee_per_transaction)s AS expected_fee
-    FROM linkaja_transactions_current_v AS transactions
+    FROM outbound_fee_rows AS outbound_rows
     JOIN cell_organizations AS cells
-      ON cells.cluster_id = transactions.cluster_id
-     AND cells.cell_id = SUBSTRING(
-            BTRIM(transactions.company_organization)
-            FROM '^([0-9]+)[[:space:]]*-'
-         )
-    WHERE transactions.cluster_id = %(cluster_id)s
-      AND transactions.report_date = ANY(%(report_dates)s::DATE[])
-      AND transactions.transaction_scenario = 'Digipos B2B Transfer'
-      AND NOT transactions.is_reversal
-      AND NOT transactions.is_reversed
-      AND transactions.company_credit > 0
-    GROUP BY transactions.report_date, transactions.cluster_id, cells.cell_id
+      ON cells.cluster_id = outbound_rows.cluster_id
+     AND cells.cell_id = outbound_rows.cell_id
+    GROUP BY outbound_rows.report_date, outbound_rows.cluster_id, cells.cell_id
 ), in_cluster_fees AS (
     SELECT
-        transactions.report_date,
-        transactions.cluster_id,
+        fee_rows.report_date,
+        fee_rows.cluster_id,
         cells.cell_id,
-        COUNT(DISTINCT transactions.transaction_id)
-            * %(in_cluster_fee_per_transaction)s AS in_cluster_fee
-    FROM linkaja_transactions_current_v AS transactions
-    JOIN linkaja_raw_transactions AS raw
-      ON raw.cluster_id = transactions.cluster_id
-     AND raw.transaction_id = transactions.transaction_id
-     AND raw.finalized_date = transactions.report_date
+        COALESCE(SUM(fee_rows.fee), 0) AS in_cluster_fee
+    FROM in_cluster_fee_rows AS fee_rows
     JOIN cell_organizations AS cells
-      ON cells.cluster_id = raw.cluster_id
-     AND cells.cell_id = SUBSTRING(
-            BTRIM(raw.parent_organization)
-            FROM '^([0-9]+)[[:space:]]*-'
-         )
-    WHERE transactions.cluster_id = %(cluster_id)s
-      AND transactions.report_date = ANY(%(report_dates)s::DATE[])
-      AND transactions.transaction_scenario = 'Digipos B2B Transfer In Cluster'
-      AND NOT transactions.is_reversal
-      AND NOT transactions.is_reversed
-      AND raw.fee > 0
-    GROUP BY transactions.report_date, transactions.cluster_id, cells.cell_id
+      ON cells.cluster_id = fee_rows.cluster_id
+     AND cells.cell_id = fee_rows.parent_cell_id
+    GROUP BY fee_rows.report_date, fee_rows.cluster_id, cells.cell_id
 ), cell_roster AS (
     SELECT DISTINCT cluster_id, cell_id
     FROM cell_organizations
@@ -599,25 +638,30 @@ ORDER BY transactions.report_date, transactions.ledger_label
 """
 
 
-FEE_SUMMARY_STATEMENT = """
-WITH transaction_totals AS (
+FEE_SUMMARY_STATEMENT = f"""
+WITH {DAILY_GROSS_FEE_ROWS_CTES}, transaction_totals AS (
     SELECT
         report_date,
-        COUNT(*) FILTER (
-            WHERE transaction_scenario = 'Digipos B2B Transfer'
-              AND company_credit > 0
-              AND NOT is_reversal
-              AND NOT is_reversed
-        ) * %(expected_fee_per_transaction)s AS expected_fee,
-        COUNT(*) FILTER (
-            WHERE transaction_scenario =
-                'Digipos B2B Transfer In Cluster'
-              AND NOT is_reversal
-              AND NOT is_reversed
-        ) * %(in_cluster_fee_per_transaction)s AS in_cluster_fee
-    FROM linkaja_transactions_current_v
-    WHERE cluster_id = %(cluster_id)s
-      AND report_date = ANY(%(report_dates)s)
+        COUNT(DISTINCT transaction_id)
+            * %(expected_fee_per_transaction)s AS expected_fee
+    FROM outbound_fee_rows
+    GROUP BY report_date
+), in_cluster_fee_transactions AS (
+    SELECT
+        report_date,
+        cluster_id,
+        transaction_id,
+        COALESCE(SUM(fee), 0) AS fee,
+        BOOL_OR(fee IS NOT NULL) AS has_recorded_fee
+    FROM in_cluster_fee_rows
+    GROUP BY report_date, cluster_id, transaction_id
+), in_cluster_fee_totals AS (
+    SELECT
+        report_date,
+        COALESCE(SUM(fee), 0) AS in_cluster_fee,
+        COUNT(*) FILTER (WHERE NOT has_recorded_fee)
+            AS missing_fee_transaction_count
+    FROM in_cluster_fee_transactions
     GROUP BY report_date
 ), raw_totals AS (
     SELECT
@@ -633,12 +677,16 @@ SELECT
     dates.report_date,
     %(cluster_id)s AS cluster_id,
     COALESCE(transaction_totals.expected_fee, 0) AS expected_fee,
-    COALESCE(transaction_totals.in_cluster_fee, 0) AS in_cluster_fee,
+    COALESCE(in_cluster_fee_totals.in_cluster_fee, 0) AS in_cluster_fee,
+    COALESCE(in_cluster_fee_totals.missing_fee_transaction_count, 0)
+        AS missing_fee_transaction_count,
     COALESCE(raw_totals.source_rows, 0) AS source_rows,
     COALESCE(raw_totals.source_file, '') AS source_file
 FROM UNNEST(%(report_dates)s::DATE[]) AS dates(report_date)
 LEFT JOIN transaction_totals
   ON transaction_totals.report_date = dates.report_date
+LEFT JOIN in_cluster_fee_totals
+  ON in_cluster_fee_totals.report_date = dates.report_date
 LEFT JOIN raw_totals
   ON raw_totals.report_date = dates.report_date
 ORDER BY dates.report_date

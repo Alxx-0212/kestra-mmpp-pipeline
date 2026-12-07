@@ -338,33 +338,36 @@ Daily ingestion does not alter an already published monthly snapshot.
 
 ## Daily Fee Calculations
 
-The active daily fee report is a monitoring calculation from
-`linkaja_transactions_current_v`. It has two deliberately different parts:
+The daily fee report is a gross posting-date calculation from the current raw
+ledger. It has two parts:
 
 ```text
 expected recharge / out-cluster fee
-    = count(active Digipos B2B Transfer facts with positive company credit) * 200
+    = count(completed original Digipos B2B Transfer transactions whose
+            aggregated company Purchase Account credit is positive) * 200
 
 in-cluster fee
-    = count(active Digipos B2B Transfer In Cluster original facts) * 20
+    = sum(recorded Fee values on completed original Digipos B2B Transfer In Cluster rows)
 
 daily total fee
     = expected recharge / out-cluster fee + in-cluster fee
 ```
 
-The calculation is at transaction grain, not source-row grain. A two-row
-internal transfer produces one qualifying transaction, never two fees.
+The Rp200 estimate is at transaction grain, not source-row grain. A two-row
+internal transfer produces one qualifying transaction, never two estimates.
+The in-cluster amount uses source `Fee` values; there is no fixed Rp20
+substitution. Explicit zero and signed source values are summed as recorded.
+Blank in-cluster `Fee` rows contribute zero. The execution result counts
+original transactions whose in-cluster fee rows are all blank in
+`IN-CLUSTER MISSING FEE TRANSACTION COUNT`.
 
-An active fact is an original transaction that has no completed same-cluster
-reversal referencing it through `Original Transaction ID`. When a completed
-reversal arrives, the original date is included in the affected-date refresh
-and that original contributes zero to the active daily fee. The reversal stays
-on its actual posting date, contributes no fee itself, and remains visible in
-the reversal measures. Gross ledger debit, credit, and source Fee evidence are
-never removed.
+Daily fees are gross: a completed reversal row does not deduct its original.
+Reversals remain visible in their own posting-date detail measures. Monthly
+settlement is separate and retains its existing cutoff/reversal rules.
 
-The expected out-cluster fee is derived monitoring information. It is not
-proof that a 200 fee was posted, invoiced, or paid on that same date.
+The expected out-cluster fee is derived monitoring information; it is not proof
+that a 200 fee was posted, invoiced, or paid. The in-cluster fee is recorded
+source value, not a fixed expected charge.
 
 The daily fee SQL also returns source-row count and source-file provenance for
 each report date.
@@ -373,26 +376,26 @@ each report date.
 
 `linkaja_database_result.json` contains execution-scoped fee results for the
 affected dates. Its `fee_rows` expose report date, cluster, expected out-cluster
-fee, in-cluster fee, total fee, source-row count, and source-file provenance.
-Its `cell_fee_rows` expose the same fee metrics for each cell. The fee-only daily
-flow leaves `detail_rows` empty; transaction detail remains queryable from
-`linkaja_transactions_current_v` and the raw ledger tables for a future separate
-detail workflow.
+fee, recorded in-cluster fee, the count of original transactions with no
+recorded in-cluster Fee, total fee, source-row count, and source-file provenance.
+Its `cell_fee_rows` expose expected, recorded, and total fees for each
+recognized cell. The fee-only daily flow leaves
+`detail_rows` empty; transaction and reversal details remain queryable through
+the separate detail surfaces.
 
 For a dashboard, use PostgreSQL as the canonical query source rather than
 accumulating execution JSON files:
 
 - `linkaja_transactions_current_v` for transaction detail and reversal state;
 - `queries/linkaja_daily_fee_report.sql` for daily expected fee totals;
-- `queries/linkaja_daily_detail_measures.sql` for daily scenario measures; and
+- `queries/linkaja_daily_detail_measures.sql` for reversal-aware diagnostic
+  scenario measures, not the central daily fee totals; and
 - `queries/linkaja_unresolved_reversals.sql` for the exception queue.
 
-Daily company movement and source evidence remain gross posting-date measures.
-Expected/in-cluster fee values are active values: they exclude an original once
-`is_reversed = true`. The reversal stays on its actual posting date, and the
-detail report retains reversal counts and fee-adjustment evidence so a
-dashboard can present gross activity, reversal adjustment, and active fee
-without rewriting ledger history.
+Daily fee-report values are gross and do not deduct reversal-linked originals.
+The separate daily detail measures remain reversal-aware evidence; they are not
+the central daily fee output. Monthly settlement retains its independent
+reversal and cutoff calculation.
 
 ## Scenario-Specific Interpretation
 
@@ -400,24 +403,28 @@ without rewriting ledger history.
 
 This is usually a two-row internal transfer: company Purchase Account credit
 and merchant General Account debit. Count it once for company principal
-movement. The active daily in-cluster fee is one completed transaction times
-20 while the original is not reversed; retain any source `Fee` for audit, but
-do not add it to the principal.
+movement. The daily in-cluster fee is the sum of recorded `Fee` values on its
+completed original ledger rows. A blank value is not replaced with Rp20; its
+original-transaction count is exposed separately. Monthly settlement applies its own
+cutoff and reversal rules.
 
 ### `Digipos B2B Transfer`
 
 This usually represents an out-cluster company Purchase Account credit. A
-transaction qualifies for the daily expected fee only when it has positive
-company credit and is not reversed. The result is `1 * 200` per active
-qualifying transaction. It is an expected fee, not the posted `Digipos B2B
-Transfer Fee` amount.
+transaction qualifies for the gross daily expected fee when it is a completed
+original whose aggregated company Purchase Account credit is positive. The
+result is `1 * 200` per qualifying transaction, without deducting a later
+reversal. It is an expected fee, not the
+posted `Digipos B2B Transfer Fee` amount; monthly settlement is separate.
 
 ### `Digipos B2B Transfer Fee`
 
 This is commonly two source rows: company Purchase Account credit and merchant
-General Account debit, often with a source fee of 200. Count the company credit
-once for daily monitoring. Do not add the company credit, merchant debit, and
-source fee together: they describe one fee event from different perspectives.
+General Account debit, often with a source Fee of 200. It is posted-fee
+evidence, not the daily expected out-cluster formula. Do not add the company
+credit, merchant debit, and source Fee together: they describe one fee event
+from different perspectives. The monthly Digipos settlement rule remains
+separate and requires its own eligibility/reversal calculation.
 
 ### `General to Purchase B2B Transfer Agent Telco`
 
@@ -672,6 +679,9 @@ exact failed-run CSV replay is recorded below.
 
 ### Exact failed-run CSV replay (2026-12-02)
 
+Historical evidence under the previous active-fee formula; its amounts below
+are not the current gross daily calculation.
+
 All three manifest-identified inputs were replayed twice through a temporary
 Kestra `v1.3.26` clone against the dedicated local database
 `linkaja_replay_test_20261202`. The clone used the current LinkAja package and
@@ -697,17 +707,18 @@ calculation:
 | 422140 | 2026-10-31 | 16,220.00 | 16,180.00 | -40.00 |
 | 422180 | 2026-10-24 | 36,580.00 | 36,560.00 | -20.00 |
 
-The six differences represent 20 active `Completed` in-cluster transactions.
+The six differences under the previous formula represented 20 active
+`Completed` in-cluster transactions.
 Each has one source ledger row, a blank/`NULL` source `Fee`, a cluster-level
 `Parent Organization`, and an `Organization` that identifies a child cell
 through the `Organization MFS Purchase Account` row. The cluster calculation
 counts each active in-cluster scenario at Rp20 without requiring a source Fee;
 the cell calculation requires `raw.fee > 0` and assigns the cell using only
 `raw.parent_organization`. These rows therefore contribute to the cluster
-total but not the cell total. They are not duplicate transactions, reversals,
-date mismatches, or unmapped cells. Changing the cell calculation to include
-them would change Sheet values, so the calculation and Sheet output remain
-unchanged pending a business decision.
+total but not the cell total under that previous formula. They are not duplicate
+transactions, reversals, date mismatches, or unmapped cells. The gross daily
+calculation below now uses recorded source Fee values, so it does not impute
+Rp20 for these blank rows.
 
 The missing transaction counts by cluster/date are 1, 6, 2, 8, 2, and 1,
 respectively, for the six mismatch rows above (20 total).
@@ -718,6 +729,33 @@ the current package overlaid on cached runtime dependencies. The full Dockerfile
 build was not completed because its uncached builder layer required Debian
 packages while network access was disabled; the LinkAja dependency manifest was
 unchanged.
+
+### Gross October Implementation Validation (2026-12-05)
+
+The current daily calculation reads the current raw ledger directly. It counts
+one completed original out-cluster transaction per positive company Purchase
+Account credit at Rp200, and sums the recorded `Fee` values on completed
+original in-cluster ledger rows. It does not use reversal state to deduct the
+original fee. Blank in-cluster fees add no amount; the execution result counts
+original transactions whose in-cluster Fee values are all blank. Monthly SQL
+and settlement state were not changed.
+
+All 32 October source files (including the raw sibling for the `412110`
+October 1-10 pivot) were persisted in the dedicated local database
+`linkaja_oct_gross_test_20261205`: 1,414,227 ledger rows across eight clusters
+and all 31 October dates. The new calculation matched all 248 cluster-date
+totals and every cell value in the local `LinkAja_2026-10_Finance_Gross.xlsx`
+reference. The totals are Rp49,512,000 for gross expected out-cluster fees and
+Rp8,438,820 for recorded in-cluster fees; 20 original transactions have no
+recorded in-cluster Fee. All 248 current reconciliation rows for each metric
+were `RECONCILED`; the test database contains no monthly snapshot rows.
+
+The full LinkAja suite passed 110 tests with zero skips on the dedicated guarded
+integration database. Both checked-in flows validated with Kestra 1.3.26. The
+full Dockerfile build was not completed offline; checks used cached runtime
+dependencies with the current source mounted. The full data comparison used the
+existing PostgreSQL persistence function directly, not a Kestra execution. No
+Google Sheet writer ran, and production remains untouched.
 
 ## Schema Migration Process
 
@@ -900,8 +938,8 @@ and a database-name value matching `linkaja`. The registered Kestra revision,
 decoded connection values, live database catalog/schema version, privileges,
 and backup state remain unverified. The reported 2026-12-01 production run
 reached cell-fee reconciliation and failed before the persistence transaction
-committed. The new migration and non-blocking mismatch handling described here
-are still only in this worktree, not deployed.
+committed. The reconciliation migrations and gross daily calculation described
+here are still only in this worktree, not deployed.
 
 ### Database Provisioning
 

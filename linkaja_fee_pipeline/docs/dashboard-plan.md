@@ -324,33 +324,37 @@ calculation_status
 
 ## Fee Contracts
 
-### Daily active monitoring
+### Daily gross monitoring
 
 ```text
-active expected out-cluster fee
-  = count(active original Digipos B2B Transfer
-          with company_credit > 0) * Rp200
+gross expected out-cluster fee
+  = count(distinct completed original Digipos B2B Transfer
+          whose summed company Purchase Account credit is positive) * Rp200
 
-active in-cluster fee
-  = count(active original Digipos B2B Transfer In Cluster) * Rp20
+gross in-cluster fee
+  = sum(source Fee) over completed original Digipos B2B Transfer In Cluster rows
 
-active daily monitoring total
-  = active expected out-cluster fee + active in-cluster fee
+gross daily central fee
+  = gross expected out-cluster fee + gross in-cluster fee
+
+missing in-cluster Fee
+  = count(original transactions whose in-cluster Fee rows are all blank)
 ```
 
-For the dashboard, the approved daily presentation is:
+For the daily central fee presentation:
 
 ```text
-gross fee       = fee attached to originals on their actual posting dates
-reversed fee    = fee of originals that now have a completed linked reversal
-active/net fee  = gross fee - reversed fee
-reversal event  = shown separately on the reversal's actual posting date
-unresolved      = shown separately; never guessed from amount or date
+count and sum gross original source evidence on its posting date
+do not deduct an original because a reversal exists
+show reversal and unresolved-reference evidence separately
+leave a blank source Fee uncharged and expose its missing count
+apply reversal-adjusted payable rules only in monthly settlement
 ```
 
-Migration 008 now supplies a canonical gross/reversed/active row for all four
-fee types without altering raw facts or posting dates. Existing daily Kestra
-artifact fields remain unchanged for compatibility.
+The daily workflow uses the raw-ledger `linkaja_daily_fee_report.sql` contract.
+Migration 008 remains a reversal-aware diagnostic surface, not the source of
+the central daily fee amounts. The daily Kestra artifact keeps its existing
+fee/cell fields and adds the stateless missing-source-Fee transaction count.
 
 ### Monthly Digipos B2B transfer fee
 
@@ -501,12 +505,14 @@ mapping is approved.
 
 ### All-fee daily reconciliation
 
-The fee surface includes four fee types with deliberately different sources:
+The future fee surface includes four sources. The current daily central fee
+workflow publishes the first two; posted Digipos and PPOB settlement remain
+separate monthly work.
 
 | Fee type | Gross population or amount | Reversed adjustment | Active/net value | Completeness rule |
 |---|---|---|---|---|
-| Expected out-cluster Rp200 | Original `Digipos B2B Transfer` with positive company credit, count × Rp200 | Same eligible originals with `is_reversed` | Eligible originals not reversed, count × Rp200 | Complete when transaction/reversal state is valid; this is derived monitoring, not a posted or payable fee. |
-| In-cluster Rp20 | Original `Digipos B2B Transfer In Cluster`, count × Rp20 | Same originals with `is_reversed` | Eligible originals not reversed, count × Rp20 | Complete when transaction/reversal state is valid; preserve source Fee separately as evidence. |
+| Expected out-cluster Rp200 | Completed original `Digipos B2B Transfer` facts whose aggregated company Purchase Account credit is positive, count × Rp200 | Not applied to the daily central fee | Gross expected amount | Derived monitoring value, not proof of posting/payment. Reversal resolution remains separate evidence. |
+| In-cluster recorded fee | Sum `Fee` from completed original `Digipos B2B Transfer In Cluster` ledger rows | Not applied to the daily central fee | Gross recorded source amount | Preserve missing-Fee transaction count; do not substitute Rp20. Unmapped recorded values remain in cluster total and trigger the non-blocking reconciliation audit. |
 | Posted Digipos fee | Original `Digipos B2B Transfer Fee` with transaction-grain `source_fee = 200`, count × Rp200 | Same eligible originals with `is_reversed` | Eligible originals not reversed, count × Rp200 | Count missing/non-Rp200 source Fee as exceptions; do not infer eligibility from company credit. |
 | PPOB/agent-telco fee | Sum source Fee for original `General to Purchase B2B Transfer Agent Telco` | Sum source Fee for reversed originals | Sum source Fee for active originals | Any missing active Fee makes active/net null and status `INCOMPLETE_MISSING_FEE`; verified zero remains zero. |
 
@@ -570,10 +576,11 @@ through 007:
    file, row count, posting range, load ID, and completion timestamp. Failed or
    started Kestra executions remain a follow-up orchestration-status source.
 
-Views calculate from `linkaja_transactions_current_v` and raw provenance. The
-daily fee view uses active/reversal state; the Mandiri account-control view uses
-gross movements on actual timestamps. That distinction requires database
-fixtures so a late reversal cannot be applied twice.
+Views calculate from current raw data and provenance. The daily central fee
+view is gross and does not consult `is_reversed`; the separate reversal/detail
+view retains exact reversal state. Monthly settlement applies its own cutoff
+and reversal rules. The Mandiri account-control view uses gross movements on
+actual timestamps.
 
 The cycle view assigns chronologically ordered Purchase Account transactions to
 one numbered settlement cycle in a single pass. Each withdrawal closes its
@@ -593,8 +600,10 @@ The future presentation system should expose these six views:
 1. **Overview** — latest successful load by cluster, source freshness, open and
    closed Mandiri cycles, balance mismatches, unresolved reversals, incomplete
    fees, pending bank confirmations, and latest monthly publication.
-2. **Fees** — four fee categories with gross, reversed, active/net,
-   missing/invalid, status, and a daily trend.
+2. **Fees** — gross daily expected out-cluster and recorded in-cluster amounts,
+   missing-Fee/unmapped exceptions, and a daily trend. Reversal detail remains a
+   separate diagnostic; monthly Digipos/PPOB settlement remains a separate
+   project.
 3. **Mandiri cycles** — actual withdrawal-timestamp intervals, movement bridge,
    opening/calculated/reported closing balances, LinkAja variance, independent
    bank confirmation status, reversal status, and source provenance.
@@ -606,9 +615,9 @@ The future presentation system should expose these six views:
    or materialization action.
 
 The Overview daily table provides one row per cluster/date with withdrawal
-amount, expected out-cluster Rp200, in-cluster Rp20, posted Digipos fee, PPOB
-fee, exception count, and status text. Gross/reversed/active and missing/invalid
-fee measures are available on the Fees route.
+amount, gross expected out-cluster Rp200, recorded in-cluster Fee, transactions
+with no recorded Fee, and status text. Posted Digipos/PPOB settlement details and reversal
+analysis remain separate from the current daily central fee output.
 
 Planned global filters are cluster, WITA posting-date range, and fee type.
 

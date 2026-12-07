@@ -20,6 +20,7 @@ from linkaja_fee_pipeline.sql import (
     CELL_FORMAT_DETECTION_STATEMENT,
     CELL_FEE_SUMMARY_STATEMENT,
     DAILY_SUMMARY_STATEMENT,
+    DAILY_GROSS_FEE_ROWS_CTES,
     FEE_SUMMARY_STATEMENT,
     INSERT_MONTHLY_STAGE_STATEMENT,
     LOAD_COUNTS_STATEMENT,
@@ -305,14 +306,17 @@ class LinkAjaDatabaseSchemaContractTest(unittest.TestCase):
         self.assertGreaterEqual(normalized.count("not transactions.is_reversed"), 2)
 
         fee_normalized = " ".join(FEE_SUMMARY_STATEMENT.lower().split())
-        self.assertIn("from linkaja_transactions_current_v", fee_normalized)
-        self.assertIn("%(in_cluster_fee_per_transaction)s", fee_normalized)
-        self.assertGreaterEqual(fee_normalized.count("not is_reversed"), 2)
-        self.assertNotIn(
-            "sum(source_fee) filter ( where transaction_scenario = "
-            "'digipos b2b transfer in cluster'",
-            fee_normalized,
-        )
+        shared_gross_rows = " ".join(DAILY_GROSS_FEE_ROWS_CTES.lower().split())
+        self.assertIn(shared_gross_rows, fee_normalized)
+        self.assertIn("outbound_purchase_rows as", fee_normalized)
+        self.assertIn("from outbound_fee_rows", fee_normalized)
+        self.assertIn("having sum(company_credit) > 0", fee_normalized)
+        self.assertIn("from in_cluster_fee_rows", fee_normalized)
+        self.assertIn("coalesce(sum(fee), 0) as in_cluster_fee", fee_normalized)
+        self.assertIn("in_cluster_fee_transactions as", fee_normalized)
+        self.assertIn("count(*) filter (where not has_recorded_fee)", fee_normalized)
+        self.assertNotIn("in_cluster_fee_per_transaction", fee_normalized)
+        self.assertNotIn("is_reversed", fee_normalized)
 
     def test_stage_rejects_inconsistent_finalized_times(self):
         normalized = " ".join(STAGE_CONFLICTS_STATEMENT.lower().split())
@@ -328,13 +332,41 @@ class LinkAjaDatabaseSchemaContractTest(unittest.TestCase):
     def test_cell_fee_summary_uses_account_side_by_scenario(self):
         normalized = " ".join(CELL_FEE_SUMMARY_STATEMENT.lower().split())
 
-        self.assertIn("transactions.company_organization", normalized)
+        self.assertIn("outbound_fee_rows as", normalized)
+        self.assertIn("raw.organization", normalized)
+        self.assertIn("having sum(company_credit) > 0", normalized)
         self.assertIn("raw.parent_organization", normalized)
         self.assertIn("linkaja_ledger_versions", normalized)
-        self.assertIn("count(distinct transactions.transaction_id)", normalized)
-        self.assertIn("not transactions.is_reversed", normalized)
+        self.assertIn("sum(fee_rows.fee)", normalized)
+        self.assertIn("outbound_rows.cell_id", normalized)
+        self.assertIn("in_cluster_fee_rows as", normalized)
+        self.assertNotIn("in_cluster_fee_missing_rows", normalized)
+        self.assertNotIn("transactions.is_reversed", normalized)
         self.assertIn("cell_organizations as", normalized)
-        self.assertIn("raw.fee > 0", normalized)
+        self.assertNotIn("raw.fee > 0", normalized)
+        self.assertNotIn("in_cluster_fee_per_transaction", normalized)
+        self.assertIn(
+            " ".join(DAILY_GROSS_FEE_ROWS_CTES.lower().split()),
+            normalized,
+        )
+
+    def test_daily_fee_report_uses_gross_rows_and_source_fee_amounts(self):
+        report_path = (
+            Path(__file__).parents[1]
+            / "queries"
+            / "linkaja_daily_fee_report.sql"
+        )
+        normalized = " ".join(report_path.read_text(encoding="utf-8").lower().split())
+
+        self.assertIn("count(*) filter", normalized)
+        self.assertIn("sum(raw.fee)", normalized)
+        self.assertIn("outbound_transactions as", normalized)
+        self.assertIn("having sum(company_credit) > 0", normalized)
+        self.assertNotIn("raw.credit > 0", normalized)
+        self.assertIn("raw.transaction_scenario = 'digipos b2b transfer'", normalized)
+        self.assertIn("missing_fee_transaction_count", normalized)
+        self.assertNotIn("is_reversed", normalized)
+        self.assertNotIn(") * 20 as in_cluster_fee", normalized)
 
     def test_cell_format_detection_checks_source_hierarchy(self):
         normalized = " ".join(CELL_FORMAT_DETECTION_STATEMENT.lower().split())
@@ -390,27 +422,29 @@ class LinkAjaDatabaseSchemaContractTest(unittest.TestCase):
             self.assertNotIn("digipos_debet_variance", normalized)
         self.assertIn("cross join fee_categories", published)
 
-    def test_daily_operational_queries_use_active_original_fees(self):
+    def test_daily_fee_report_is_gross_and_detail_query_keeps_reversal_measures(self):
         query_directory = (
             Path(__file__).parents[2]
             / "linkaja_fee_pipeline"
             / "queries"
         )
-        for query_name in (
-            "linkaja_daily_fee_report.sql",
-            "linkaja_daily_detail_measures.sql",
-        ):
-            normalized = " ".join(
-                (query_directory / query_name)
-                .read_text(encoding="utf-8")
-                .lower()
-                .split()
-            )
-            active_predicates = (
-                normalized.count("not is_reversed")
-                + normalized.count("not transaction.is_reversed")
-            )
-            self.assertGreaterEqual(active_predicates, 2)
+        gross_query = " ".join(
+            (query_directory / "linkaja_daily_fee_report.sql")
+            .read_text(encoding="utf-8")
+            .lower()
+            .split()
+        )
+        self.assertIn("sum(raw.fee)", gross_query)
+        self.assertNotIn("is_reversed", gross_query)
+
+        detail_query = " ".join(
+            (query_directory / "linkaja_daily_detail_measures.sql")
+            .read_text(encoding="utf-8")
+            .lower()
+            .split()
+        )
+        self.assertIn("not is_reversed", detail_query)
+        self.assertIn("reversal_in_cluster_fee", detail_query)
 
     def test_monthly_preview_exposes_reversal_aware_daily_raw_rows(self):
         normalized = " ".join(MONTHLY_DAILY_RAW_STATEMENT.lower().split())

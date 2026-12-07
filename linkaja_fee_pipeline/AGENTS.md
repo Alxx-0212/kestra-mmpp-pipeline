@@ -19,7 +19,7 @@ persistence, and the published monthly snapshot remain the production path.
 ## Invariants
 
 - Aggregate by `cluster_id + transaction_id`; never sum `Balance` or both sides of an internal transfer.
-- Resolve reversals only through exact `Original Transaction ID` in the same cluster and retain finalized reversal timestamps.
+- Resolve reversals only through exact `Original Transaction ID` in the same cluster and retain finalized reversal timestamps. Daily fees are gross and do not deduct originals; monthly settlement retains its own cutoff rules.
 - Daily loads replace affected transaction IDs; monthly publication replaces one `cluster_id + report_month` snapshot.
 - Daily load-generation currentness is scoped to exact logical source identity
   (`cluster_id + source_file + source date range`), never merely overlapping
@@ -27,11 +27,19 @@ persistence, and the published monthly snapshot remain the production path.
   `linkaja_ledger_versions` is append-only evidence and is not rewritten to
   simulate a current-version flag. Historical versions remain retained for
   audit/backfill analysis.
-- Keep Digipos eligibility, PPOB fees, missing-fee nulls, and `signed_amount` definitions from the README unchanged.
+- Daily expected recharge counts completed original `Digipos B2B Transfer`
+  transaction facts whose aggregated company Purchase Account credit is
+  positive, at Rp200 each. Daily
+  in-cluster fees sum recorded `Fee` values on completed original
+  `Digipos B2B Transfer In Cluster` ledger rows; never substitute a fixed Rp20
+  for a transaction count. Blank source fees contribute no amount and the
+  count of originals with no recorded fee is exposed in the execution result.
+  Keep monthly settlement rules separate.
 - A cell-versus-cluster fee-total mismatch is non-blocking: persist its totals,
   difference, and `UNRECONCILED` status in `linkaja_daily_fee_reconciliations`.
-  Keep the Google Sheet values/layout unchanged. Structural transaction and
-  cell-mapping failures remain blocking.
+  Keep the existing Google Sheet layout; values must follow the gross daily
+  calculation. Structural transaction and cell-mapping failures remain
+  blocking.
 - Keep unresolved reversals as unusual data; never infer them from amount/date/outlet.
 - Never edit an applied migration. Add the next migration and document rollback.
 - Before a historical backfill, preserve all source loads and process source

@@ -150,7 +150,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
                 "Account": "7001 - Agent General Account",
                 "Credit": "0",
                 "Debit": "200",
-                "Fee": "20",
+                "Fee": "13.5",
             }),
             self._row(**{
                 "No": "4",
@@ -163,6 +163,54 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
                 "Credit": "0",
                 "Debit": "0",
             }),
+            self._row(**{
+                "No": "5",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422222-TEST COMPANY",
+                "Organization": "998875-OTHER AGENT",
+                "Transaction ID": "CELL-IN-2",
+                "Transaction Scenario": "Digipos B2B Transfer In Cluster",
+                "Account": "7003 - Agent General Account",
+                "Credit": "0",
+                "Debit": "200",
+                "Fee": "7.25",
+            }),
+            self._row(**{
+                "No": "6",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422222-TEST COMPANY",
+                "Organization": "998874-OTHER AGENT",
+                "Transaction ID": "CELL-IN-3",
+                "Transaction Scenario": "Digipos B2B Transfer In Cluster",
+                "Account": "7004 - Agent General Account",
+                "Credit": "0",
+                "Debit": "200",
+                "Fee": "-2.5",
+            }),
+            self._row(**{
+                "No": "7",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422222-TEST COMPANY",
+                "Organization": "998873-OTHER AGENT",
+                "Transaction ID": "CELL-IN-ZERO",
+                "Transaction Scenario": "Digipos B2B Transfer In Cluster",
+                "Account": "7005 - Agent General Account",
+                "Credit": "0",
+                "Debit": "200",
+                "Fee": "0",
+            }),
+            self._row(**{
+                "No": "8",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422222-TEST COMPANY",
+                "Organization": "998872-OTHER AGENT",
+                "Transaction ID": "CELL-IN-BLANK",
+                "Transaction Scenario": "Digipos B2B Transfer In Cluster",
+                "Account": "7006 - Agent General Account",
+                "Credit": "0",
+                "Debit": "200",
+                "Fee": "",
+            }),
         ]
 
         result = self._persist(
@@ -172,14 +220,29 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
             include_detail_rows=False,
         )
 
-        self.assertEqual(result["fee_rows"][0]["TOTAL FEE"], 220)
+        self.assertEqual(result["fee_rows"][0]["TOTAL FEE"], 218.25)
+        self.assertEqual(
+            result["fee_rows"][0]["IN-CLUSTER MISSING FEE TRANSACTION COUNT"], 1
+        )
         self.assertEqual(result["detail_rows"], [])
         cell_rows = {row["CELL ID"]: row for row in result["cell_fee_rows"]}
         self.assertEqual(set(cell_rows), {"422221", "422222"})
         self.assertEqual(cell_rows["422221"]["EXPECTED RECHARGE OUT CLUSTER FEE"], 200)
-        self.assertEqual(cell_rows["422221"]["DIGIPOS B2B TRANSFER IN CLUSTER FEE"], 20)
-        self.assertEqual(cell_rows["422221"]["TOTAL FEE"], 220)
-        self.assertEqual(cell_rows["422222"]["TOTAL FEE"], 0)
+        self.assertEqual(cell_rows["422221"]["DIGIPOS B2B TRANSFER IN CLUSTER FEE"], 13.5)
+        self.assertEqual(cell_rows["422221"]["TOTAL FEE"], 213.5)
+        self.assertEqual(cell_rows["422222"]["DIGIPOS B2B TRANSFER IN CLUSTER FEE"], 4.75)
+        self.assertEqual(cell_rows["422222"]["TOTAL FEE"], 4.75)
+        reconciliation = {
+            row["fee_metric"]: row for row in result["reconciliation_rows"]
+        }
+        self.assertEqual(
+            reconciliation["DIGIPOS_B2B_TRANSFER_IN"]["cluster_total"],
+            Decimal("18.25"),
+        )
+        self.assertEqual(
+            reconciliation["DIGIPOS_B2B_TRANSFER_IN"]["cell_total"],
+            Decimal("18.25"),
+        )
 
     def test_cell_fee_mismatch_persists_as_unreconciled_and_does_not_block(self):
         rows = [
@@ -187,7 +250,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
                 "No": "1",
                 "Top Organization": "422180-TEST COMPANY",
                 "Parent Organization": "422180-TEST COMPANY",
-                "Organization": "422180-TEST COMPANY",
+                "Organization": "422181-TEST COMPANY",
                 "Transaction ID": "MISMATCH-IN-1",
                 "Finalized Date": "24/10/2026",
                 "Transaction Scenario": "Digipos B2B Transfer In Cluster",
@@ -198,7 +261,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
             self._row(**{
                 "No": "2",
                 "Top Organization": "422180-TEST COMPANY",
-                "Parent Organization": "422181-TEST COMPANY",
+                "Parent Organization": "422180-TEST COMPANY",
                 "Organization": "998877-TEST AGENT",
                 "Transaction ID": "MISMATCH-IN-1",
                 "Finalized Date": "24/10/2026",
@@ -206,7 +269,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
                 "Account": "7001 - Agent General Account",
                 "Credit": "0",
                 "Debit": "200",
-                "Fee": "0",
+                "Fee": "20",
             }),
         ]
 
@@ -304,6 +367,111 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
                         "linkaja-422180-cell-mismatch.csv",
                     ),
                 )
+
+    def test_daily_fee_report_query_uses_gross_raw_amounts(self):
+        rows = [
+            self._row(**{
+                "No": "1",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422220-TEST COMPANY",
+                "Organization": "422220-TEST COMPANY",
+                "Transaction ID": "OUT-1",
+                "Finalized Date": "01/10/2026",
+                "Transaction Scenario": "Digipos B2B Transfer",
+                "Account": "6001 - Organization MFS Purchase Account",
+                "Credit": "200",
+                "Debit": "0",
+            }),
+            self._row(**{
+                "No": "2",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422220-TEST COMPANY",
+                "Organization": "422220-TEST COMPANY",
+                "Transaction ID": "IN-FEE-1",
+                "Finalized Date": "01/10/2026",
+                "Transaction Scenario": "Digipos B2B Transfer In Cluster",
+                "Account": "7001 - Agent General Account",
+                "Credit": "0",
+                "Debit": "200",
+                "Fee": "14.5",
+            }),
+            self._row(**{
+                "No": "3",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422220-TEST COMPANY",
+                "Organization": "422220-TEST COMPANY",
+                "Transaction ID": "IN-BLANK-1",
+                "Finalized Date": "01/10/2026",
+                "Transaction Scenario": "Digipos B2B Transfer In Cluster",
+                "Account": "7002 - Agent General Account",
+                "Credit": "0",
+                "Debit": "200",
+                "Fee": "",
+            }),
+            self._row(**{
+                "No": "4",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422220-TEST COMPANY",
+                "Organization": "422220-TEST COMPANY",
+                "Transaction ID": "OUT-NET-ZERO",
+                "Finalized Date": "01/10/2026",
+                "Transaction Scenario": "Digipos B2B Transfer",
+                "Account": "6001 - Organization MFS Purchase Account",
+                "Credit": "100",
+                "Debit": "0",
+            }),
+            self._row(**{
+                "No": "5",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422220-TEST COMPANY",
+                "Organization": "422220-TEST COMPANY",
+                "Transaction ID": "OUT-NET-ZERO",
+                "Finalized Date": "01/10/2026",
+                "Transaction Scenario": "Digipos B2B Transfer",
+                "Account": "6001 - Organization MFS Purchase Account",
+                "Credit": "-100",
+                "Debit": "0",
+            }),
+            self._row(**{
+                "No": "6",
+                "Top Organization": "422220-TEST COMPANY",
+                "Parent Organization": "422220-TEST COMPANY",
+                "Organization": "422220-TEST COMPANY",
+                "Transaction ID": "OUT-REVERSAL-1",
+                "Original Transaction ID": "OUT-1",
+                "Finalized Date": "02/10/2026",
+                "Transaction Scenario": "Buy Goods Reversal for General Merchant",
+                "Account": "6001 - Organization MFS Purchase Account",
+                "Credit": "0",
+                "Debit": "200",
+            }),
+        ]
+        result = self._persist(rows, "gross-daily-report.csv", "gross-daily-report")
+        daily_fee_rows = result["fee_rows"]
+        self.assertEqual(daily_fee_rows[0]["EXPECTED RECHARGE OUT CLUSTER FEE"], 200)
+        query = (
+            Path(__file__).parents[1] / "queries" / "linkaja_daily_fee_report.sql"
+        ).read_text(encoding="utf-8")
+        query = query.replace("'411311'::TEXT", "'422220'::TEXT")
+        query = query.replace("DATE '2026-07-01'", "DATE '2026-10-01'")
+        query = query.replace("DATE '2026-08-01'", "DATE '2026-10-03'")
+
+        with psycopg.connect(TEST_DSN) as connection:
+            result = connection.execute(query).fetchall()
+
+        self.assertEqual(
+            result,
+            [
+                (
+                    date(2026, 10, 1), "422220", 200, Decimal("14.5"), 1, 5,
+                    "gross-daily-report.csv",
+                ),
+                (
+                    date(2026, 10, 2), "422220", 0, Decimal("0"), 0, 1,
+                    "gross-daily-report.csv",
+                ),
+            ],
+        )
 
     def test_reprocessed_audit_becomes_current_without_refreshing_load_ingestion_time(self):
         def outbound_rows(prefix, count):
@@ -583,7 +751,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
                 "WHERE materialization_id = 'writer-audit-publication'"
             ).fetchone(), ("COMPLETE", None))
 
-    def test_corrected_reversal_reference_rerun_restores_old_original_date(self):
+    def test_corrected_reversal_reference_rerun_keeps_gross_daily_totals(self):
         originals = self._persist([
             self._row(**{
                 "Transaction ID": "OLD-ORIGINAL", "Finalized Date": "01/07/2026",
@@ -604,7 +772,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
         first = self._persist([reversal], "laporan-123456-reversal.csv", "reference-first")
         old_sheet = {row["REPORT DATE"]: row["TOTAL FEE"] for row in originals["fee_rows"]}
         old_sheet.update({row["REPORT DATE"]: row["TOTAL FEE"] for row in first["fee_rows"]})
-        self.assertEqual(old_sheet["01/07/2026"], 0)
+        self.assertEqual(old_sheet["01/07/2026"], 200)
         self.assertEqual(old_sheet["02/07/2026"], 200)
 
         corrected = {**reversal, "Original Transaction ID": "NEW-ORIGINAL"}
@@ -619,7 +787,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
                     row["REPORT DATE"]: row["TOTAL FEE"] for row in retry["fee_rows"]
                 }}
                 self.assertEqual(refreshed["01/07/2026"], 200)
-                self.assertEqual(refreshed["02/07/2026"], 0)
+                self.assertEqual(refreshed["02/07/2026"], 200)
 
         with psycopg.connect(TEST_DSN) as connection:
             references = connection.execute(
@@ -832,7 +1000,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
             ],
         )
 
-    def test_daily_fee_totals_treat_reversed_originals_as_inactive(self):
+    def test_daily_gross_fee_totals_keep_originals_after_reversal(self):
         initial = self._persist(
             [
                 self._row(
@@ -856,7 +1024,7 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
                             "Digipos B2B Transfer In Cluster",
                         "Debit": "0",
                         "Credit": "1000",
-                        "Fee": "",
+                        "Fee": "13.5",
                     }
                 ),
             ],
@@ -867,7 +1035,10 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
         self.assertEqual(initial_fee["EXPECTED RECHARGE OUT CLUSTER FEE"], 200)
         self.assertEqual(
             initial_fee["DIGIPOS B2B TRANSFER IN CLUSTER FEE"],
-            20,
+            13.5,
+        )
+        self.assertEqual(
+            initial_fee["IN-CLUSTER MISSING FEE TRANSACTION COUNT"], 0
         )
 
         reversed_result = self._persist(
@@ -907,12 +1078,16 @@ class LinkAjaDatabaseIntegrationTest(unittest.TestCase):
             row["REPORT DATE"]: row for row in reversed_result["fee_rows"]
         }
         july_first = fee_by_date["01/07/2026"]
-        self.assertEqual(july_first["EXPECTED RECHARGE OUT CLUSTER FEE"], 0)
+        self.assertEqual(july_first["EXPECTED RECHARGE OUT CLUSTER FEE"], 200)
         self.assertEqual(
             july_first["DIGIPOS B2B TRANSFER IN CLUSTER FEE"],
+            13.5,
+        )
+        self.assertEqual(
+            july_first["IN-CLUSTER MISSING FEE TRANSACTION COUNT"],
             0,
         )
-        self.assertEqual(july_first["TOTAL FEE"], 0)
+        self.assertEqual(july_first["TOTAL FEE"], 213.5)
 
     def test_stage_rejects_inconsistent_finalized_times(self):
         with self.assertRaisesRegex(ValueError, r"times=2"):
