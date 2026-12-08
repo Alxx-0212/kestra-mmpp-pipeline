@@ -5,6 +5,9 @@
     limit: 1
     behavior: QUEUE
 
+  variables:
+    linkaja_database_network: "kestra-mmpp-local-20261020_mmpp-finance-network"
+
   inputs:
     - id: source_file
       type: FILE
@@ -91,6 +94,7 @@
       containerImage: linkaja-fee-pipeline:3.11
       taskRunner:
         type: io.kestra.plugin.scripts.runner.docker.Docker
+        networkMode: "{{ vars.linkaja_database_network }}"
       pythonVersion: "3.11"
       timeout: PT15M
       retry:

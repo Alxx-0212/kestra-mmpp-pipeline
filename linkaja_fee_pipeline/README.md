@@ -312,6 +312,16 @@ own posting date; the reversal remains on its actual later posting date.
 The persistence task uses one database transaction and an advisory lock for
 the target cluster.
 
+The daily persistence task must join the Docker network that contains the
+PostgreSQL service so the configured `postgres` hostname resolves. The
+`linkaja_database_network` flow variable currently defaults to
+`kestra-mmpp-local-20261020_mmpp-finance-network`; set it to the actual
+`<COMPOSE_PROJECT_NAME>_mmpp-finance-network` when deploying under another
+Compose project. If persistence logs report `Name or service not known`, verify
+this task network and the PostgreSQL service alias before changing the DB host
+or Docker daemon. This database route is separate from the Google Sheets task,
+which retains host networking.
+
 ```text
 create temporary raw stage
 -> COPY normalized rows
