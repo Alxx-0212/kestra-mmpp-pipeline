@@ -53,9 +53,9 @@ class CellCanaryV2Tests(unittest.TestCase):
             self.assertEqual(artifact.read_bytes(), b"unrelated artifact")
 
     def test_new_runtime_versions_preserve_old_callers_and_disable_schedule(self):
-        root = Path(__file__).parents[1]
-        report = (root / "workflows/finpay_cell_reporting_v2.yml").read_text()
-        acquisition = (root / "workflows/finpay_digipos_cell_acquisition_v3.yml").read_text()
+        workflow_directory = Path(__file__).parents[1] / "cell_format" / "workflows"
+        report = (workflow_directory / "finpay_cell_reporting_v2.yml").read_text()
+        acquisition = (workflow_directory / "finpay_digipos_cell_acquisition_v3.yml").read_text()
         self.assertIn("containerImage: finpay-cell-reporting:2.0", report)
         self.assertIn("result = run_cell_reporting_v2(", report)
         self.assertIn('"cell_v2_*.json"', report)
@@ -69,8 +69,8 @@ class CellCanaryV2Tests(unittest.TestCase):
         self.assertIn("timezone: Asia/Makassar", acquisition)
         self.assertIn("disabled: true", acquisition)
         self.assertNotIn("LinkAja", report + acquisition)
-        self.assertIn("run_cell_reporting(", (root / "workflows/finpay_cell_reporting_v1.yml").read_text())
-        self.assertIn("flowId: finpay_cell_reporting_v1", (root / "workflows/finpay_digipos_cell_acquisition_v2.yml").read_text())
+        self.assertIn("run_cell_reporting(", (workflow_directory / "finpay_cell_reporting_v1.yml").read_text())
+        self.assertIn("flowId: finpay_cell_reporting_v1", (workflow_directory / "finpay_digipos_cell_acquisition_v2.yml").read_text())
 
 
 if __name__ == "__main__":

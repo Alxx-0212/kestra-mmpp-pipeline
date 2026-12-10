@@ -80,7 +80,11 @@ def event(stage, **values):
 
 def code_hashes():
     root = Path(__file__).resolve().parents[1]
-    paths = [*root.glob("*.py"), root / "migrations/003_finpay_cell_reporting_v1.sql", Path(__file__)]
+    paths = [
+        *root.glob("*.py"),
+        root / "cell_format/migrations/003_finpay_cell_reporting_v1.sql",
+        Path(__file__),
+    ]
     return {str(path.relative_to(root)): sha(path) for path in paths}
 
 

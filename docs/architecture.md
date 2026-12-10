@@ -4,7 +4,7 @@
 
 | Project | Owned code and workflow | Runtime |
 |---|---|---|
-| FinPay reporting | `finpay_pipeline/**` | `finpay-pipeline:3.11`; acquisition, daily v5, and monthly flows under `finpay_pipeline/workflows/` |
+| FinPay reporting | `finpay_pipeline/**` | `finpay-pipeline:3.11`; cell and legacy flows under their respective project directories |
 | FinPay Top-Up | `finpay_topup_pipeline/*.py`, `workflows/**`, `tests/**` | `finpay-topup-pipeline:3.11`; opt-in `finance.finpay.finpay_topup_pipeline_v1` |
 | Telegram | `services/telegram_bot/**` | `telegram-bot`; scoped commands, review callbacks, and Excel export |
 | LinkAja | `linkaja_fee_pipeline/**` | `linkaja-fee-pipeline:3.11`; daily/monthly LinkAja flows |
@@ -14,7 +14,8 @@
 `docker-compose.yml` owns a project-scoped `<COMPOSE_PROJECT_NAME>_mmpp-finance-network`,
 PostgreSQL 18.4, Kestra, shared database provisioning, and idempotent deployment
 of FinPay reporting and LinkAja workflows. FinPay flow YAMLs are mounted from
-`finpay_pipeline/workflows/`. Top-Up/Telegram/ngrok requires the `finpay-topup`
+`finpay_pipeline/cell_format/workflows/` and `finpay_pipeline/legacy/workflows/`.
+Top-Up/Telegram/ngrok requires the `finpay-topup`
 profile; Redis/Superset/Superset MCP/Grist requires `optional-dashboard`. A
 change to shared infrastructure is integrator-owned and requires both-domain
 review.

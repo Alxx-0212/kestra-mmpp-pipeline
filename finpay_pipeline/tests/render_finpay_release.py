@@ -14,6 +14,10 @@ FLOW_FILES = {
     "cell": ("finpay_cell_day_v1.yml", "finpay_cell_range_v1.yml", "finpay_cell_bulk_v1.yml"),
     "legacy": ("finpay_pipeline.yml", "finpay_legacy_day_v1.yml", "finpay_legacy_range_v1.yml"),
 }
+FLOW_DIRECTORIES = {
+    "cell": Path("cell_format") / "workflows",
+    "legacy": Path("legacy") / "workflows",
+}
 IMAGE_ARGUMENTS = {
     "finpay-pipeline:3.11": "base_image",
     "finpay-cell-reporting:2.0": "report_image",
@@ -40,20 +44,21 @@ IMMUTABLE_IMAGE = re.compile(r"[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}")
 def render_release(source: Path, destination: Path, pipeline: str, images: dict) -> dict:
     """Create a new atomic artifact directory; never change source or an old release."""
     source, destination = source.resolve(), destination.resolve()
-    if destination.exists() or destination.is_relative_to(source):
+    if destination.exists():
         raise ValueError("release destination must be new and outside source workflows")
     if not destination.parent.is_dir():
         raise ValueError("release destination parent must already exist")
     if pipeline not in (*FLOW_FILES, "both"):
         raise ValueError("unknown pipeline selection")
-    files = (
-        (*FLOW_FILES["cell"], *FLOW_FILES["legacy"])
-        if pipeline == "both" else FLOW_FILES[pipeline]
-    )
+    pipelines = ("cell", "legacy") if pipeline == "both" else (pipeline,)
+    source_directories = [source / directory for directory in FLOW_DIRECTORIES.values()]
+    if any(destination.is_relative_to(directory) for directory in source_directories):
+        raise ValueError("release destination must be new and outside source workflows")
+    files = [(selected, name) for selected in pipelines for name in FLOW_FILES[selected]]
     manifest = {"schema_version": 1, "pipeline": pipeline, "flow_directory": "flows", "images": {}, "flows": []}
     rendered = {}
-    for name in files:
-        original = (source / name).read_bytes().decode("utf-8")
+    for selected, name in files:
+        original = (source / FLOW_DIRECTORIES[selected] / name).read_bytes().decode("utf-8")
         count = 0
 
         def replace(match):
@@ -102,7 +107,7 @@ def main():
     args = parser.parse_args()
     try:
         manifest = render_release(
-            Path(__file__).resolve().parents[1] / "workflows",
+            Path(__file__).resolve().parents[1],
             args.output_directory, args.pipeline,
             {image: getattr(args, argument) for image, argument in IMAGE_ARGUMENTS.items()},
         )

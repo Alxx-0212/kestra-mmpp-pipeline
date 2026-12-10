@@ -9,7 +9,7 @@ under its owning directory.
 
 | Project | Workflow(s) | Guide |
 |---|---|---|
-| FinPay reporting | `finance.finpay.finpay_digipos_acquisition_v1`, `finance.finpay.finpay_daily_pipeline_v5`, `finance.finpay.finpay_monthly_materialization_v1` | [`finpay_pipeline/README.md`](finpay_pipeline/README.md) |
+| FinPay reporting | Cell: `finance.finpay.finpay_cell_day_v1`, `finpay_cell_range_v1`, `finpay_cell_bulk_v1`; legacy: `finpay_digipos_acquisition_v1`, `finpay_daily_pipeline_v5`, `finpay_monthly_materialization_v1` | [`finpay_pipeline/README.md`](finpay_pipeline/README.md) |
 | FinPay Top-Up | `finance.finpay.finpay_topup_pipeline_v1` | [`finpay_topup_pipeline/README.md`](finpay_topup_pipeline/README.md) |
 | Telegram | Bot interface for FinPay | [`services/telegram_bot/README.md`](services/telegram_bot/README.md) |
 | LinkAja | `finance.linkaja.linkaja_fee_pipeline_v1`, `finance.linkaja.linkaja_monthly_materialization_v1` | [`linkaja_fee_pipeline/README.md`](linkaja_fee_pipeline/README.md) |
@@ -49,11 +49,14 @@ historical prototype documentation; the optional Superset profile is read-only.
 
 ## Workflow Boundary
 
-- FinPay reporting uses `finpay_digipos_acquisition_v1` to scrape DigiPOS then call `finpay_daily_pipeline_v5`. The v5 flow accepts `csv_file` and `dry_run`, has no Kestra trigger or schedule of its own, and remains callable through the manual/API path, including the legacy Hermes integration. The acquisition parent's 05:00 Asia/Makassar schedule is disabled until production cutover.
+- FinPay reporting separates cell-format code, workflows, migrations, and documentation under `finpay_pipeline/cell_format/` from the v5 path under `finpay_pipeline/legacy/`. Their financial helpers and Sheet writers are independently owned copies; root Python facades preserve existing public imports.
+- Cell range processing persists selected cell/date cohorts before a separate publish pass. The day and bulk entry points also support database-only processing; Sheet publication reads persisted facts without a saved publication state.
+- Legacy acquisition `finpay_digipos_acquisition_v1` scrapes DigiPOS and calls `finpay_daily_pipeline_v5`. The v5 flow accepts `csv_file` and `dry_run`, has no Kestra trigger or schedule of its own, and remains callable through the manual/API path, including the legacy Hermes integration. The acquisition parent's 05:00 Asia/Makassar schedule is disabled until production cutover.
 - FinPay Top-Up owns checkpoint-driven extraction, staging, hash deduplication, CMS verification, review, manual adjustments, and Excel-ready reporting.
 - Telegram calls domain stores and services; it does not own financial calculations or write ledger rows directly.
 - LinkAja owns its migrations, daily/monthly calculations, reversals, and snapshots. Its dbt project is learning-only.
-- `FINPAY_DB_*` names and all workflow IDs, task IDs/imports, image names, database relations, sheet layouts, formulas, and artifact names are public contracts.
+- FinPay reporting workflows source `FINPAY_TXN_DB_*` secrets for `finpay_txn`, mapped to their `FINPAY_DB_*` runtime variables. Top-Up and Telegram retain `FINPAY_DB_*` for `finpay`; both databases may reside on the same PostgreSQL instance. Grist uses its separate `FINPAY_GRIST_DB_*` configuration.
+- Workflow IDs, task IDs/imports, image names, database relations, sheet layouts, formulas, and artifact names are public contracts.
 
 ## Build
 
@@ -77,10 +80,13 @@ flow definitions only; it does not build or publish task images.
 
 Build Top-Up/Telegram images only when enabling the `finpay-topup` profile.
 
-The Compose `finpay-reporting-flow-deploy` one-shot synchronizes FinPay reporting
-and LinkAja workflow YAMLs from their package `workflows/` directories. Run it
-explicitly after the core stack is healthy; it updates definitions but launches
-no workflow executions. Top-Up flow deployment is profile-gated and excluded.
+The Compose `finpay-reporting-flow-deploy` one-shot synchronizes FinPay YAMLs
+from `finpay_pipeline/cell_format/workflows/` and
+`finpay_pipeline/legacy/workflows/`, plus LinkAja YAMLs from its package. Run it
+explicitly after the core stack is healthy; Top-Up flow deployment is profile-gated
+and excluded. Flow registration itself is not a manual execution, but an enabled
+schedule can start executions later: review and authorize trigger state before
+deployment and never run two writers against the same target concurrently.
 
 ## Production Cutover
 

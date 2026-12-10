@@ -50,7 +50,7 @@ The Grist workflows use a separate database. Create these Kestra secrets:
 - `FINPAY_GRIST_DB_USER`
 - `FINPAY_GRIST_DB_PASSWORD`
 
-Apply the sorted migrations in `../finpay_pipeline/migrations/` to that database before running the flows. The workflow maps these secrets to the shared runtime's `FINPAY_DB_*` variables. Do not point them at the Google Sheets workflow database. DigiPOS and optional Telegram still use their existing secrets. No existing GSheet rows or manual inputs are imported; the Grist database starts empty and the workflow acquires/persists its own data. Re-enter any needed MANDIRI manual inputs in the Grist widget after the first publish. This change does not create the database or apply migrations.
+Select the cell schema migration from `../finpay_pipeline/cell_format/migrations/` for the actual target and verify its prerequisites before running the flows. Do not apply all migrations by filename: historical and `finpay_txn`-specific migrations have different target guards and can remove state tables. The workflow maps these secrets to the cell runtime's `FINPAY_DB_*` variables. Do not point them at the Google Sheets workflow database. DigiPOS and optional Telegram still use their existing secrets. No existing GSheet rows or manual inputs are imported; the Grist database starts empty and the workflow acquires/persists its own data. Re-enter any needed MANDIRI manual inputs in the Grist widget after the first publish. This change does not create the database or apply migrations.
 
 Do not put API keys or financial data in this README or workflow source.
 
@@ -85,7 +85,7 @@ The test data is ephemeral; removing or recreating these containers clears it.
 Complete Grist first-run setup at `http://127.0.0.1:18485/boot` using the boot
 key in the ignored test env file, then create a disposable API key and store its
 base64 value as `SECRET_FINPAY_GRIST_TEST_API_KEY` in `kestra-test.env`. Apply
-only `finpay_pipeline/migrations/003_finpay_cell_reporting_v1.sql` to the fresh
+only `finpay_pipeline/cell_format/migrations/003_finpay_cell_reporting_v1.sql` to the fresh
 `finpay_grist_test` database. Then run
 `python3 finpay_pipeline_grist/tests/provision_test_grist.py`, import
 `tests/flows/finpay_cell_grist_synthetic_range_e2e_v1.yml` into the test server,

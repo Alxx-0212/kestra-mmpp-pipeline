@@ -9,14 +9,14 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from ..cell_contracts import (
+from .cell_contracts import (
     MAX_CELL_ARTIFACT_BYTES, configured_cells, sha256_file_bounded,
     validate_complete_manifest,
 )
-from ..cell_progress import Progress
-from ..digipos_cells import scrape_cell_roster
-from ..digipos_scraper import expected_source_filename
-from ..cell_workflow import MAX_BUNDLE_BYTES
+from .cell_progress import Progress
+from .digipos_cells import scrape_cell_roster
+from .digipos_scraper import expected_source_filename
+from .cell_workflow import MAX_BUNDLE_BYTES
 from .settings import account_settings, validate_reporting_date
 
 

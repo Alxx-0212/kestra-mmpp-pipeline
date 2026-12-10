@@ -280,8 +280,9 @@ class CellWorkflowTests(unittest.TestCase):
 
     def test_new_flows_keep_public_imports_scripts_and_no_notifications(self):
         directory = Path(__file__).resolve().parents[1]
+        workflow_directory = directory / "cell_format" / "workflows"
         for filename in ("finpay_digipos_cell_acquisition_v2.yml", "finpay_cell_reporting_v1.yml"):
-            text = (directory / "workflows" / filename).read_text()
+            text = (workflow_directory / filename).read_text()
             self.assertNotIn("TELEGRAM", text)
             self.assertNotIn("finpay_daily_pipeline_v5", text)
             self.assertIn("behavior: QUEUE", text)
@@ -299,8 +300,8 @@ class CellWorkflowTests(unittest.TestCase):
                     for imported in node.names:
                         self.assertTrue(hasattr(finpay_pipeline, imported.name), imported.name)
             self.assertIn("except Exception as exc", text)
-        acquisition = (directory / "workflows/finpay_digipos_cell_acquisition_v2.yml").read_text()
-        reporting = (directory / "workflows/finpay_cell_reporting_v1.yml").read_text()
+        acquisition = (workflow_directory / "finpay_digipos_cell_acquisition_v2.yml").read_text()
+        reporting = (workflow_directory / "finpay_cell_reporting_v1.yml").read_text()
         for text in (acquisition, reporting):
             self.assertIn("secret('FINPAY_CELL_CONFIG_SHA256')", text)
             self.assertIn('approved_configuration_sha256=os.environ["CELL_APPROVED_CONFIGURATION_SHA256"]', text)
@@ -315,8 +316,10 @@ class CellWorkflowTests(unittest.TestCase):
             text = (package / name).read_text()
             self.assertNotIn("COPY finpay_pipeline ./finpay_pipeline", text)
             self.assertIn("COPY finpay_pipeline/*.py ./finpay_pipeline/", text)
-            self.assertIn("COPY finpay_pipeline/migrations ./finpay_pipeline/migrations", text)
-            self.assertIn("COPY finpay_pipeline/queries ./finpay_pipeline/queries", text)
+            self.assertIn("COPY finpay_pipeline/cell_format ./finpay_pipeline/cell_format", text)
+            self.assertIn("COPY finpay_pipeline/legacy ./finpay_pipeline/legacy", text)
+            self.assertNotIn("COPY finpay_pipeline/migrations", text)
+            self.assertNotIn("COPY finpay_pipeline/queries", text)
 
 
 if __name__ == "__main__":

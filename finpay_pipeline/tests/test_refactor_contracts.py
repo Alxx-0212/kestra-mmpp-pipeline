@@ -1,9 +1,15 @@
+import ast
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pandas as pd
+from finpay_pipeline.cell_format import (
+    classification as cell_classification,
+    dedup as cell_dedup,
+    summary as cell_summary,
+)
 from finpay_pipeline import (
     classification,
     database,
@@ -14,6 +20,11 @@ from finpay_pipeline import (
     sheets_common,
     summary_sheets,
     unusual_sheets,
+)
+from finpay_pipeline.legacy import (
+    classification as legacy_classification,
+    dedup as legacy_dedup,
+    summary as legacy_summary,
 )
 
 
@@ -166,6 +177,88 @@ def _october_sellthru_family_rows():
     second_fee["Debet"] = 75
     second_fee["Remarks"] = "Platform fee Sellthru Rp75,-"
     return pd.concat([rows, second_fee], ignore_index=True).drop(columns="processed_transaction_label")
+
+
+class FinPayProjectSeparationContractTest(unittest.TestCase):
+    def test_legacy_and_cell_helpers_are_local_and_behaviorally_equivalent(self):
+        package = Path(__file__).resolve().parents[1]
+        projects = {
+            "legacy": (legacy_classification, legacy_dedup, legacy_summary),
+            "cell_format": (cell_classification, cell_dedup, cell_summary),
+        }
+        for project, modules in projects.items():
+            for module_name, module in zip(("classification", "dedup", "summary"), modules):
+                path = package / project / f"{module_name}.py"
+                self.assertEqual(Path(module.__file__).resolve(), path.resolve())
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom):
+                        self.assertLessEqual(node.level, 1, f"cross-project import in {path}")
+                        self.assertFalse(
+                            node.module == "finpay_pipeline"
+                            or (node.module and node.module.startswith("finpay_pipeline.")),
+                            f"cross-project import in {path}",
+                        )
+                    elif isinstance(node, ast.Import):
+                        self.assertFalse(
+                            any(
+                                alias.name == "finpay_pipeline"
+                                or alias.name.startswith("finpay_pipeline.")
+                                for alias in node.names
+                            ),
+                            f"cross-project import in {path}",
+                        )
+
+        source = _non_reversal_rows(["RECHARGE"])
+        source.loc[0, "Remarks"] = "Transaksi Sellthru"
+        duplicate = source.copy()
+        duplicate.loc[0, "No"] = 2
+        source = pd.concat([source, duplicate], ignore_index=True)
+
+        results = {}
+        for project, (classification_module, dedup_module, summary_module) in projects.items():
+            preprocessed = classification_module.preprocess_transaction_labels(source)
+            preprocessed["processed_transaction_label"] = preprocessed["Transaction"]
+            unusual = classification_module.flag_unusual_transactions(preprocessed)
+            deduplicated, duplicates = dedup_module.deduplicate_rows_by_minute_with_report(
+                preprocessed,
+            )
+            summary_ready, summary_unusual = (
+                classification_module.prepare_reversal_summary_transactions(deduplicated)
+            )
+            results[project] = {
+                "preprocessed": preprocessed,
+                "unusual": unusual,
+                "duplicates": duplicates,
+                "summary_ready": summary_ready,
+                "summary_unusual": summary_unusual,
+                "summary": summary_module.summarize_by_transaction(summary_ready),
+            }
+
+        legacy = results["legacy"]
+        cell = results["cell_format"]
+        for output_name in legacy:
+            with self.subTest(output=output_name):
+                pd.testing.assert_frame_equal(legacy[output_name], cell[output_name])
+
+        self.assertEqual(
+            legacy["preprocessed"]["Transaction"].tolist(), ["SELLTHRU", "SELLTHRU"],
+        )
+        self.assertEqual(
+            legacy["preprocessed"]["raw_transaction_label"].tolist(), ["RECHARGE", "RECHARGE"],
+        )
+        self.assertEqual(
+            legacy["preprocessed"]["Remarks"].tolist(), ["Transaksi Sellthru"] * 2,
+        )
+        self.assertEqual(len(legacy["unusual"]), 1)
+        self.assertIn(
+            "duplicate row removed from calculation",
+            legacy["unusual"].iloc[0]["unusual_reason"],
+        )
+        self.assertEqual(len(legacy["duplicates"]), 1)
+        self.assertEqual(legacy["summary_ready"]["Transaction"].tolist(), ["SELLTHRU"])
+        self.assertTrue(legacy["summary_unusual"].empty)
+        self.assertEqual(legacy["summary"]["Transaction_Count"].tolist(), [1])
 
 
 class PreprocessedReversalContractTest(unittest.TestCase):

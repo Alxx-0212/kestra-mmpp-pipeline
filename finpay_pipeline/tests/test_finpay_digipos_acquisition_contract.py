@@ -4,8 +4,9 @@ from pathlib import Path
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-FLOW_PATH = REPOSITORY_ROOT / "finpay_pipeline" / "workflows" / "finpay_digipos_acquisition.yml"
-DAILY_FLOW_PATH = REPOSITORY_ROOT / "finpay_pipeline" / "workflows" / "finpay_pipeline.yml"
+LEGACY_WORKFLOW_DIR = REPOSITORY_ROOT / "finpay_pipeline" / "legacy" / "workflows"
+FLOW_PATH = LEGACY_WORKFLOW_DIR / "finpay_digipos_acquisition.yml"
+DAILY_FLOW_PATH = LEGACY_WORKFLOW_DIR / "finpay_pipeline.yml"
 
 
 class FinPayDigiposAcquisitionContractTest(unittest.TestCase):

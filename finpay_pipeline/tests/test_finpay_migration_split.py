@@ -1,10 +1,34 @@
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from finpay_pipeline import database
 
 
 class FinPayMigrationSplitTest(unittest.TestCase):
+    def test_migration_files_are_partitioned_into_project_directories(self):
+        package = Path(__file__).resolve().parents[1]
+        expected = {
+            "cell_format/migrations": {
+                "003_finpay_cell_reporting_v1.sql",
+                "004_finpay_cell_remove_publication_state.sql",
+                "005_finpay_cell_runtime_privileges_v1.sql",
+                "006_finpay_txn_runtime_privileges_v1.sql",
+            },
+            "legacy/migrations": {
+                "001_finpay_daily_source_evidence.sql",
+                "001_finpay_transaction_model_legacy_compat.sql",
+                "002_finpay_monthly_model.sql",
+            },
+        }
+        for relative_directory, filenames in expected.items():
+            directory = package / relative_directory
+            with self.subTest(directory=relative_directory):
+                self.assertEqual(
+                    {path.name for path in directory.glob("*.sql")}, filenames,
+                )
+        self.assertEqual(list((package / "migrations").glob("*.sql")), [])
+
     def test_daily_migration_contains_only_source_evidence_relations(self):
         daily_sql = database.FINPAY_DAILY_SOURCE_EVIDENCE_MIGRATION.read_text(
             encoding="utf-8"

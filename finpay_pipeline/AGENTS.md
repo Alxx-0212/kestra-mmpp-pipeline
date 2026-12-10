@@ -2,8 +2,9 @@
 
 Own only `finpay_pipeline/**` and related FinPay tests. Read
 [`README.md`](README.md) for current workflows, input/data contracts, and pending
-features. Keep previous-format and cell-format entry points independent; share
-existing pure utilities rather than duplicating financial rules.
+features. Keep previous-format and cell-format implementation and entry points
+independent. Each project owns its own copy of financial helpers; preserve their
+current behavior when separating them.
 
 ## Change Rules
 

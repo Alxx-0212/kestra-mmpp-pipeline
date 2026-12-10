@@ -263,7 +263,8 @@ services:
     networks:
       - mmpp-finance-network
     volumes:
-      - ./finpay_pipeline/workflows:/flows/finpay:ro
+      - ./finpay_pipeline/cell_format/workflows:/flows/finpay-cell:ro
+      - ./finpay_pipeline/legacy/workflows:/flows/finpay-legacy:ro
       - ./linkaja_fee_pipeline/workflows:/flows/linkaja:ro
     environment:
       KESTRA_BASIC_AUTH_USERNAME: ${KESTRA_BASIC_AUTH_USERNAME}
@@ -275,7 +276,10 @@ services:
         until curl --fail --silent \
           --user "$${KESTRA_BASIC_AUTH_USERNAME}:$${password}" \
           http://kestra:8080/api/v1/configs >/dev/null; do sleep 2; done
-        /app/kestra flow updates /flows/finpay --no-delete --namespace=finance.finpay \
+        /app/kestra flow updates /flows/finpay-cell --no-delete --namespace=finance.finpay \
+          --server=http://kestra:8080 \
+          --user="$${KESTRA_BASIC_AUTH_USERNAME}:$${password}"
+        /app/kestra flow updates /flows/finpay-legacy --no-delete --namespace=finance.finpay \
           --server=http://kestra:8080 \
           --user="$${KESTRA_BASIC_AUTH_USERNAME}:$${password}"
         /app/kestra flow updates /flows/linkaja --no-delete --namespace=finance.linkaja \

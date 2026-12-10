@@ -276,7 +276,7 @@ def prepare() -> None:
 
 
 def source_hash(root: Path, variant: str) -> tuple[str, int]:
-    patterns = ["*.py", "cell_format/**/*.py", "migrations/**/*", "queries/**/*"]
+    patterns = ["*.py", "cell_format/**/*.py", "cell_format/migrations/**/*"]
     if variant == "cell-reporting":
         patterns.append("legacy/**/*")
     source_files = {path.relative_to(root).as_posix(): path for pattern in patterns for path in root.glob(pattern)
@@ -657,7 +657,7 @@ def register_flow() -> None:
     root = evidence_root()
     state = load_state(root)
     require_state(state, "DATABASE_READY")
-    source = Path(os.environ["E2E_SOURCE_ROOT"]) / "finpay_pipeline/workflows/finpay_cell_day_v1.yml"
+    source = Path(os.environ["E2E_SOURCE_ROOT"]) / "finpay_pipeline/cell_format/workflows/finpay_cell_day_v1.yml"
     if source.is_symlink() or not source.is_file():
         raise Blocked("native_day_flow_source_missing")
     baseline = read_json(root / "workbook-backup.json")

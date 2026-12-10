@@ -6,7 +6,5 @@ ENV PYTHONPATH=/app
 COPY finpay_pipeline/*.py ./finpay_pipeline/
 COPY finpay_pipeline/legacy ./finpay_pipeline/legacy
 COPY finpay_pipeline/cell_format ./finpay_pipeline/cell_format
-COPY finpay_pipeline/migrations ./finpay_pipeline/migrations
-COPY finpay_pipeline/queries ./finpay_pipeline/queries
 
 CMD ["python", "-c", "from finpay_pipeline import run_cell_reporting_v2; print('finpay-cell-reporting v2 ready')"]

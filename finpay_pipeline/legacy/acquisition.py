@@ -8,7 +8,7 @@ import re
 from datetime import timedelta
 from pathlib import Path
 
-from ..digipos_scraper import (
+from .digipos_scraper import (
     CLUSTERS, _download_cluster, expected_source_filename, parse_report_date,
 )
 

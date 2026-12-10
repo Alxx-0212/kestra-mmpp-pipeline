@@ -113,7 +113,7 @@ class BulkLiveBoundaryTests(unittest.TestCase):
         state = {"state": "DATABASE_READY", "resources": {"taskworkdir": str(self.root / "taskworkdir")}}
         live.ops.write_json(self.root / "state.json", state)
         (self.root / "ops").mkdir()
-        with patch.dict(os.environ, {"E2E_WORKFLOW_DIR": str(source_root / "finpay_pipeline/workflows")}):
+        with patch.dict(os.environ, {"E2E_WORKFLOW_DIR": str(source_root / "finpay_pipeline/cell_format/workflows")}):
             live.render_flow()
         text = (self.root / "isolated-bulk-flow.yml").read_text()
         self.assertEqual(text.count("    taskRunner:"), 6)
@@ -134,7 +134,7 @@ class BulkLiveBoundaryTests(unittest.TestCase):
             ast.parse(textwrap.dedent(script))
 
     def test_isolated_render_rejects_unrecognized_terminal_tasks(self):
-        source = Path(__file__).resolve().parents[1] / "workflows/finpay_cell_bulk_v1.yml"
+        source = Path(__file__).resolve().parents[1] / "cell_format/workflows/finpay_cell_bulk_v1.yml"
         directory = self.root / "workflows"
         directory.mkdir()
         (directory / source.name).write_text(
@@ -148,7 +148,7 @@ class BulkLiveBoundaryTests(unittest.TestCase):
         self.assertFalse((self.root / "isolated-bulk-flow.yml").exists())
 
     def test_isolated_render_rejects_flow_style_terminal_sections(self):
-        source = Path(__file__).resolve().parents[1] / "workflows/finpay_cell_bulk_v1.yml"
+        source = Path(__file__).resolve().parents[1] / "cell_format/workflows/finpay_cell_bulk_v1.yml"
         directory = self.root / "workflows"
         directory.mkdir()
         canonical_tasks = source.read_text().split("\nafterExecution:\n", 1)[0]

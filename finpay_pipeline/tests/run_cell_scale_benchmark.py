@@ -185,7 +185,10 @@ def _initialize_schema(dsn: str) -> tuple[str, cell_database.CellDatabaseTarget]
     with psycopg.connect(dsn, hostaddr="127.0.0.1", autocommit=True) as connection:
         connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
-        migration = Path(__file__).parents[1] / "migrations" / "003_finpay_cell_reporting_v1.sql"
+        migration = (
+            Path(__file__).parents[1] / "cell_format" / "migrations"
+            / "003_finpay_cell_reporting_v1.sql"
+        )
         connection.execute(migration.read_text(), prepare=False)
     target = cell_database.CellDatabaseTarget(
         "127.0.0.1", 5432, DATABASE_GUARD, schema, USER_GUARD,

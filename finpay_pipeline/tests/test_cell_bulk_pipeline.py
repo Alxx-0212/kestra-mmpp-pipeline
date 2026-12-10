@@ -611,7 +611,7 @@ class CellBulkPipelineTests(unittest.TestCase):
                 bulk_pipeline.validate_cell_bulk_sheet_range(START, END, "ALL")
 
     def test_workflow_scripts_compile_and_keep_writes_serial(self):
-        workflow = Path(__file__).parents[1] / "workflows" / "finpay_cell_bulk_v1.yml"
+        workflow = Path(__file__).parents[1] / "cell_format" / "workflows" / "finpay_cell_bulk_v1.yml"
         text = workflow.read_text(encoding="utf-8")
         ids = (
             "preflight_cell_bulk_targets", "preflight_cell_database", "acquire_cell_bulk",
@@ -654,7 +654,7 @@ class CellBulkPipelineTests(unittest.TestCase):
         self.assertIn(retry_block, publish)
 
     def test_bulk_reporting_tasks_explicitly_select_the_configured_network(self):
-        workflow = Path(__file__).parents[1] / "workflows" / "finpay_cell_bulk_v1.yml"
+        workflow = Path(__file__).parents[1] / "cell_format" / "workflows" / "finpay_cell_bulk_v1.yml"
         text = workflow.read_text(encoding="utf-8")
         self.assertIn(
             '  cell_reporting_network: "kestra-mmpp-local-20261020_mmpp-finance-network"',

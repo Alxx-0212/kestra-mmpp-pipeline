@@ -66,7 +66,7 @@ def dump(path, value):
 def code_hashes():
     package = Path(__file__).resolve().parents[1]
     return {str(path.relative_to(package)): sha(path) for path in
-            [*package.glob("*.py"), package / "migrations/003_finpay_cell_reporting_v1.sql", Path(__file__)]}
+            [*package.glob("*.py"), package / "cell_format/migrations/003_finpay_cell_reporting_v1.sql", Path(__file__)]}
 
 
 def check(root, pin):

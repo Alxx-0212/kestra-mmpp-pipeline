@@ -207,7 +207,10 @@ class CellFormatPipelineTests(unittest.TestCase):
             self.assertEqual(result["cells"], len(cells))
             with zipfile.ZipFile(result["source_bundle"]) as archive:
                 self.assertEqual(archive.namelist(), ["manifest.json"])
-        flow = Path(__file__).parents[1] / "workflows" / "finpay_cell_range_v1.yml"
+        flow = (
+            Path(__file__).parents[1] / "cell_format" / "workflows"
+            / "finpay_cell_range_v1.yml"
+        )
         text = flow.read_text(encoding="utf-8")
         self.assertNotIn("configuration_sha256", text)
         self.assertNotIn("configuration:", text)
@@ -650,13 +653,16 @@ class CellFormatPipelineTests(unittest.TestCase):
                 validate_sheet_range(CELL_START, CELL_START, "ALL")
 
     def test_new_workflow_inline_python_compiles(self):
-        workflow_dir = Path(__file__).parents[1] / "workflows"
-        names = (
-            "finpay_legacy_day_v1.yml", "finpay_legacy_range_v1.yml",
-            "finpay_cell_day_v1.yml", "finpay_cell_range_v1.yml",
-        )
-        for name in names:
-            path = workflow_dir / name
+        package = Path(__file__).parents[1]
+        workflows = {
+            package / "legacy" / "workflows" / name
+            for name in ("finpay_legacy_day_v1.yml", "finpay_legacy_range_v1.yml")
+        } | {
+            package / "cell_format" / "workflows" / name
+            for name in ("finpay_cell_day_v1.yml", "finpay_cell_range_v1.yml")
+        }
+        for path in sorted(workflows):
+            name = path.name
             lines = path.read_text(encoding="utf-8").splitlines()
             blocks = 0
             for index, line in enumerate(lines):
