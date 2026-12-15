@@ -106,7 +106,7 @@ tasks:
           ROSTER_VERSION, account_settings, selected_clusters,
       )
       from finpay_pipeline.cell_observability import observed
-      from finpay_pipeline.digipos_scraper import _write_xhr_export
+      from finpay_pipeline.finpay_cluster.digipos_scraper import _write_xhr_export
 
       start, end = os.environ["START_DATE"], os.environ["END_DATE"]
       cluster_id = os.environ["CLUSTER_ID"]

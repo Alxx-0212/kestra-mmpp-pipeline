@@ -5,8 +5,8 @@ import threading
 import unittest
 from contextlib import redirect_stdout
 
-from finpay_pipeline.cell_observability import observed, report
-from finpay_pipeline.cell_progress import Progress
+from finpay_pipeline.finpay_cluster_cell.cell_observability import observed, report
+from finpay_pipeline.finpay_cluster_cell.cell_progress import Progress
 
 
 class CellProgressTests(unittest.TestCase):

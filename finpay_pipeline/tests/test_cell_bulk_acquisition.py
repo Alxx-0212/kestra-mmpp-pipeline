@@ -10,11 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from finpay_pipeline.cell_contracts import (
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import (
     configured_cells, fingerprint, roster_fingerprint,
 )
-from finpay_pipeline.cell_format.bulk_acquisition import acquire_cell_range
-from finpay_pipeline.cell_format.settings import (
+from finpay_pipeline.finpay_cluster_cell.bulk_acquisition import acquire_cell_range
+from finpay_pipeline.finpay_cluster_cell.settings import (
     ROSTER_VERSION, account_settings, selected_clusters,
 )
 
@@ -49,9 +49,9 @@ def _daily_bundle(cluster_id: str, report_date: str, output_dir: str) -> dict:
 
 class CellBulkAcquisitionTests(unittest.TestCase):
     def test_excessive_range_is_rejected_before_materialization_or_browser_calls(self):
-        from finpay_pipeline.cell_format.settings import expand_cell_range
+        from finpay_pipeline.finpay_cluster_cell.settings import expand_cell_range
         with TemporaryDirectory() as temporary, patch(
-            "finpay_pipeline.cell_format.bulk_acquisition.acquire_cell_day"
+            "finpay_pipeline.finpay_cluster_cell.bulk_acquisition.acquire_cell_day"
         ) as acquire:
             output = Path(temporary) / "must-not-exist"
             with self.assertRaisesRegex(ValueError, "bounded entry limit"):
@@ -73,7 +73,7 @@ class CellBulkAcquisitionTests(unittest.TestCase):
 
         output = io.StringIO()
         with TemporaryDirectory() as temporary, patch(
-            "finpay_pipeline.cell_format.bulk_acquisition.acquire_cell_day", side_effect=acquire,
+            "finpay_pipeline.finpay_cluster_cell.bulk_acquisition.acquire_cell_day", side_effect=acquire,
         ), redirect_stdout(output):
             root = Path(temporary)
             result = acquire_cell_range(
@@ -151,7 +151,7 @@ class CellBulkAcquisitionTests(unittest.TestCase):
                     active.remove(cluster)
 
         with TemporaryDirectory() as temporary, patch(
-            "finpay_pipeline.cell_format.bulk_acquisition.acquire_cell_day", side_effect=acquire,
+            "finpay_pipeline.finpay_cluster_cell.bulk_acquisition.acquire_cell_day", side_effect=acquire,
         ):
             result = acquire_cell_range(
                 "2026-10-01", "2026-10-02", "ALL", "offline-secret",
@@ -172,7 +172,7 @@ class CellBulkAcquisitionTests(unittest.TestCase):
             return _daily_bundle(cluster, day, directory)
 
         with TemporaryDirectory() as temporary, patch(
-            "finpay_pipeline.cell_format.bulk_acquisition.acquire_cell_day", side_effect=acquire,
+            "finpay_pipeline.finpay_cluster_cell.bulk_acquisition.acquire_cell_day", side_effect=acquire,
         ):
             root = Path(temporary)
             args = ("2026-10-01", "2026-10-01", "422140", "offline-secret", str(root / "out"))
@@ -196,7 +196,7 @@ class CellBulkAcquisitionTests(unittest.TestCase):
 
         mocked_acquire = Mock(side_effect=acquire)
         with TemporaryDirectory() as temporary, patch(
-            "finpay_pipeline.cell_format.bulk_acquisition.acquire_cell_day", mocked_acquire,
+            "finpay_pipeline.finpay_cluster_cell.bulk_acquisition.acquire_cell_day", mocked_acquire,
         ):
             root = Path(temporary)
             output, cache = root / "out", root / "cache"
@@ -227,7 +227,7 @@ class CellBulkAcquisitionTests(unittest.TestCase):
             return _daily_bundle(cluster, day, directory)
 
         with TemporaryDirectory() as temporary, patch(
-            "finpay_pipeline.cell_format.bulk_acquisition.acquire_cell_day", side_effect=acquire,
+            "finpay_pipeline.finpay_cluster_cell.bulk_acquisition.acquire_cell_day", side_effect=acquire,
         ):
             output = Path(temporary) / "out"
             with self.assertRaisesRegex(RuntimeError, "422140/2026-10-01"):
@@ -249,7 +249,7 @@ class CellBulkAcquisitionTests(unittest.TestCase):
             return result
 
         with TemporaryDirectory() as temporary, patch(
-            "finpay_pipeline.cell_format.bulk_acquisition.acquire_cell_day", side_effect=acquire,
+            "finpay_pipeline.finpay_cluster_cell.bulk_acquisition.acquire_cell_day", side_effect=acquire,
         ):
             output = Path(temporary) / "out"
             with self.assertRaisesRegex(RuntimeError, "incomplete"):
@@ -262,9 +262,9 @@ class CellBulkAcquisitionTests(unittest.TestCase):
             return _daily_bundle(cluster, day, directory)
 
         with TemporaryDirectory() as temporary, patch(
-            "finpay_pipeline.cell_format.bulk_acquisition.acquire_cell_day",
+            "finpay_pipeline.finpay_cluster_cell.bulk_acquisition.acquire_cell_day",
             side_effect=acquire,
-        ), patch("finpay_pipeline.cell_format.bulk_acquisition.MAX_BULK_BUNDLE_BYTES", 512):
+        ), patch("finpay_pipeline.finpay_cluster_cell.bulk_acquisition.MAX_BULK_BUNDLE_BYTES", 512):
             output = Path(temporary) / "out"
             with self.assertRaisesRegex(ValueError, "size limit"):
                 acquire_cell_range("2026-10-01", "2026-10-01", "422140", "x", str(output))

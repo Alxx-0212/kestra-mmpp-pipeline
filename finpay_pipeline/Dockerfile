@@ -25,9 +25,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt/venv /opt/venv
-COPY finpay_pipeline/*.py ./finpay_pipeline/
-COPY finpay_pipeline/legacy ./finpay_pipeline/legacy
-COPY finpay_pipeline/cell_format ./finpay_pipeline/cell_format
+COPY finpay_pipeline/finpay_cluster ./finpay_pipeline/finpay_cluster
+COPY finpay_pipeline/finpay_cluster_cell ./finpay_pipeline/finpay_cluster_cell
 
 ENV PYTHONPATH=/app
 

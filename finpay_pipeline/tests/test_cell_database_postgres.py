@@ -8,10 +8,10 @@ import uuid
 import psycopg
 from psycopg import sql
 
-from finpay_pipeline.cell_database import (
+from finpay_pipeline.finpay_cluster_cell.cell_database import (
     CELL_MIGRATION, CellDatabaseTarget, cell_publication_session, prepare_cell_day,
 )
-from finpay_pipeline.cell_format.settings import report_config
+from finpay_pipeline.finpay_cluster_cell.settings import report_config
 from finpay_pipeline.tests.scale_database_guard import (
     DATABASE_GUARD, USER_GUARD, validate_scale_test_dsn,
 )

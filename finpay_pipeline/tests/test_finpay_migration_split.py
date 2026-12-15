@@ -2,20 +2,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from finpay_pipeline import database
+from finpay_pipeline.finpay_cluster import database
 
 
 class FinPayMigrationSplitTest(unittest.TestCase):
     def test_migration_files_are_partitioned_into_project_directories(self):
         package = Path(__file__).resolve().parents[1]
         expected = {
-            "cell_format/migrations": {
+            "finpay_cluster_cell/migrations": {
                 "003_finpay_cell_reporting_v1.sql",
                 "004_finpay_cell_remove_publication_state.sql",
                 "005_finpay_cell_runtime_privileges_v1.sql",
                 "006_finpay_txn_runtime_privileges_v1.sql",
             },
-            "legacy/migrations": {
+            "finpay_cluster/migrations": {
                 "001_finpay_daily_source_evidence.sql",
                 "001_finpay_transaction_model_legacy_compat.sql",
                 "002_finpay_monthly_model.sql",

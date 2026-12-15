@@ -82,7 +82,7 @@ def code_hashes():
     root = Path(__file__).resolve().parents[1]
     paths = [
         *root.glob("*.py"),
-        root / "cell_format/migrations/003_finpay_cell_reporting_v1.sql",
+        root / "finpay_cluster_cell/migrations/003_finpay_cell_reporting_v1.sql",
         Path(__file__),
     ]
     return {str(path.relative_to(root)): sha(path) for path in paths}
@@ -101,7 +101,7 @@ def private_destination(client):
 
 
 def design_client(info):
-    from finpay_pipeline.cell_workflow import make_cell_sheet_client
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client
     from requests.exceptions import ConnectionError, Timeout
     client = make_cell_sheet_client(info)
     request, last, confirmed = client.http_client.request, 0.0, 0
@@ -137,9 +137,9 @@ def design_client(info):
 
 def configuration(writer):
     from dataclasses import asdict
-    from finpay_pipeline.cell_calculation import CellReportConfig
-    from finpay_pipeline.cell_contracts import OBSERVED_CELL_ROSTER
-    from finpay_pipeline.cell_workflow import MAX_BUNDLE_BYTES
+    from finpay_pipeline.finpay_cluster_cell.cell_calculation import CellReportConfig
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import OBSERVED_CELL_ROSTER
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import MAX_BUNDLE_BYTES
     if ROSTER != OBSERVED_CELL_ROSTER or BUNDLE_LIMIT != MAX_BUNDLE_BYTES:
         raise ValueError("approved roster/bundle contract differs from runtime")
     target = {"host": "127.0.0.1", "port": PORT, "database": DATABASE, "schema": SCHEMA, "user": USER}
@@ -156,7 +156,7 @@ def configuration(writer):
 
 
 def prepare(root, credential):
-    from finpay_pipeline.cell_workflow import read_cell_configuration_v2
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import read_cell_configuration_v2
     private_root(root, create=True)
     if any(root.iterdir()):
         raise ValueError("live-test root is not fresh; no replacement permitted")
@@ -270,10 +270,10 @@ def acquire(root, expected, secret_file):
 def publish(root, expected, credential, receipt_sha256):
     import psycopg
     from psycopg import sql
-    from finpay_pipeline.cell_database import CELL_MIGRATION
-    from finpay_pipeline.cell_publication import _padded
-    from finpay_pipeline.cell_sheets import column_letter
-    from finpay_pipeline.cell_workflow import prepare_cell_bundle_v2, run_cell_reporting_v2
+    from finpay_pipeline.finpay_cluster_cell.cell_database import CELL_MIGRATION
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import _padded
+    from finpay_pipeline.finpay_cluster_cell.cell_sheets import column_letter
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import prepare_cell_bundle_v2, run_cell_reporting_v2
     runtime = check_inputs(root, expected)
     if json.loads((root / "result.json").read_text())["status"] != "ACQUIRED":
         raise ValueError("no implicit publish retry; all source acquisition must complete first")
@@ -407,16 +407,16 @@ def resume(root, expected, credential, receipt_sha256, failed_sha256):
     """Operator-approved recovery of this one sealed style failure, then refresh."""
     import psycopg
     from psycopg import sql
-    from finpay_pipeline.cell_contracts import fingerprint
-    from finpay_pipeline.cell_database import CellDatabaseTarget, CellStore
-    from finpay_pipeline.cell_publication import (ExistingSheetAdapter, GUARD_PREFIX, MAX_REQUEST_BYTES,
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+    from finpay_pipeline.finpay_cluster_cell.cell_database import CellDatabaseTarget, CellStore
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import (ExistingSheetAdapter, GUARD_PREFIX, MAX_REQUEST_BYTES,
         _editors_match, _format_requests, _marker_request, _protection_requests, _status_requests,
         _verify_final_protections, _verify_marker, _padded)
-    from finpay_pipeline.cell_publication_v2 import _verify_style, _verify_values
-    from finpay_pipeline.cell_invoice_sheets import invoice_format_requests
-    from finpay_pipeline.cell_detail_sheets import detail_format_requests
-    from finpay_pipeline.cell_workflow import read_cell_configuration_v2, run_cell_reporting_v2
-    from finpay_pipeline.cell_sheets import column_letter
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import _verify_style, _verify_values
+    from finpay_pipeline.finpay_cluster_cell.cell_invoice_sheets import invoice_format_requests
+    from finpay_pipeline.finpay_cluster_cell.cell_detail_sheets import detail_format_requests
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import read_cell_configuration_v2, run_cell_reporting_v2
+    from finpay_pipeline.finpay_cluster_cell.cell_sheets import column_letter
 
     runtime = check_inputs(root, expected)
     failed_path = root / "initial-failed-result.json"
@@ -601,10 +601,10 @@ def refresh_existing(root, expected, credential, receipt_sha256, failed_sha256, 
     """Continue only from a verified completed recovery, never repeat its CAS."""
     import psycopg
     from psycopg import sql
-    from finpay_pipeline.cell_database import CellDatabaseTarget
-    from finpay_pipeline.cell_publication import _padded
-    from finpay_pipeline.cell_sheets import column_letter
-    from finpay_pipeline.cell_workflow import run_cell_reporting_v2
+    from finpay_pipeline.finpay_cluster_cell.cell_database import CellDatabaseTarget
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import _padded
+    from finpay_pipeline.finpay_cluster_cell.cell_sheets import column_letter
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import run_cell_reporting_v2
     runtime = check_inputs(root, expected)
     current_path = root / "result.json"
     failed_path, outcome_path = root / "initial-failed-result.json", root / "recovery-412110-epoch1-outcome.json"

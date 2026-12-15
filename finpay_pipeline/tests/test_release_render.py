@@ -40,7 +40,11 @@ class ReleaseRenderTests(unittest.TestCase):
             )
             self.assertEqual(json.loads((destination / "release-manifest.json").read_text()), manifest)
             for item in manifest["flows"]:
-                source_tree = "cell_format" if item["file"] in FLOW_FILES["cell"] else "legacy"
+                source_tree = (
+                    "finpay_cluster_cell"
+                    if item["file"] in FLOW_FILES["cell"]
+                    else "finpay_cluster"
+                )
                 original = (self.source / source_tree / "workflows" / item["file"]).read_text()
                 rendered = (destination / "flows" / item["file"]).read_text()
                 self.assertEqual(IMAGE_LINE.sub("IMAGE", rendered), IMAGE_LINE.sub("IMAGE", original))
@@ -72,7 +76,7 @@ class ReleaseRenderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(ValueError, "must be new"):
                 render_release(self.source, Path(temporary), "cell", self.images)
-        for source_tree in ("cell_format", "legacy"):
+        for source_tree in ("finpay_cluster_cell", "finpay_cluster"):
             with self.subTest(source_tree=source_tree), self.assertRaisesRegex(
                 ValueError, "outside source",
             ):
@@ -86,7 +90,7 @@ class ReleaseRenderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "package"
-            source_directory = source / "cell_format" / "workflows"
+            source_directory = source / "finpay_cluster_cell" / "workflows"
             source_directory.mkdir(parents=True)
             for name in FLOW_FILES["cell"]:
                 (source_directory / name).write_text("id: test\ntasks:\n  - containerImage: unreviewed:latest\n")
@@ -98,7 +102,7 @@ class ReleaseRenderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "package"
-            source_directory = source / "cell_format" / "workflows"
+            source_directory = source / "finpay_cluster_cell" / "workflows"
             source_directory.mkdir(parents=True)
             for name in FLOW_FILES["cell"]:
                 (source_directory / name).write_text(

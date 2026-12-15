@@ -263,8 +263,8 @@ services:
     networks:
       - mmpp-finance-network
     volumes:
-      - ./finpay_pipeline/cell_format/workflows:/flows/finpay-cell:ro
-      - ./finpay_pipeline/legacy/workflows:/flows/finpay-legacy:ro
+      - ./finpay_pipeline/finpay_cluster_cell/workflows:/flows/finpay-cell:ro
+      - ./finpay_pipeline/finpay_cluster/workflows:/flows/finpay-legacy:ro
       - ./linkaja_fee_pipeline/workflows:/flows/linkaja:ro
     environment:
       KESTRA_BASIC_AUTH_USERNAME: ${KESTRA_BASIC_AUTH_USERNAME}

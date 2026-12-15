@@ -48,12 +48,12 @@ def reconcile_known_pending(root, connection, target, runtime, configs, targets,
                             password, expected_counts):
     """Resume only the acknowledged style-readback failure on PKY epoch 1."""
     from psycopg import sql
-    from finpay_pipeline.cell_contracts import fingerprint
-    from finpay_pipeline.cell_database import cell_publication_session
-    from finpay_pipeline.cell_publication import (ExistingSheetAdapter, GUARD_PREFIX, MAX_REQUEST_BYTES,
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+    from finpay_pipeline.finpay_cluster_cell.cell_database import cell_publication_session
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import (ExistingSheetAdapter, GUARD_PREFIX, MAX_REQUEST_BYTES,
         _editors_match, _marker_request, _protection_requests, _status_requests, _verify_final_protections,
         _verify_marker, _padded)
-    from finpay_pipeline.cell_publication_v2 import _verify_style, _verify_values
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import _verify_style, _verify_values
 
     schema = sql.Identifier(run.SCHEMA)
     original_path = root / "original-tab-metadata.json"
@@ -235,7 +235,7 @@ def private_destination(client, root):
 
 def sheet_client(info):
     from requests.exceptions import Timeout, ConnectionError
-    from finpay_pipeline.cell_workflow import make_cell_sheet_client
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client
     client = make_cell_sheet_client(info)
     original, last = client.http_client.request, 0.0
     allowed = {item["worksheet_id"] for group in run.TARGETS.values() for item in group.values()}
@@ -264,12 +264,12 @@ def sheet_client(info):
 def execute(args):
     import psycopg
     from psycopg import sql
-    from finpay_pipeline.cell_contracts import parse_cell_amount
-    from finpay_pipeline.cell_database import CELL_MIGRATION, CellDatabaseTarget, cell_publication_session
-    from finpay_pipeline.cell_workflow import prepare_cell_bundle_v2, run_cell_reporting_v2, read_cell_configuration_v2
-    from finpay_pipeline.cell_publication_v2 import build_cell_cluster_matrices_v2
-    from finpay_pipeline.cell_publication import _padded
-    from finpay_pipeline.cell_sheets import column_letter, cell_grid_capacity
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import parse_cell_amount
+    from finpay_pipeline.finpay_cluster_cell.cell_database import CELL_MIGRATION, CellDatabaseTarget, cell_publication_session
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import prepare_cell_bundle_v2, run_cell_reporting_v2, read_cell_configuration_v2
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import build_cell_cluster_matrices_v2
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import _padded
+    from finpay_pipeline.finpay_cluster_cell.cell_sheets import column_letter, cell_grid_capacity
     root = args.root
     runtime = run.check(root, args.configuration_sha256)
     sources = receipt(root, args.source_receipt_sha256)

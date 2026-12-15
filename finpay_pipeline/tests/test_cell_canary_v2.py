@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from finpay_pipeline.cell_workflow import prepare_cell_bundle_v2
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import prepare_cell_bundle_v2
 from finpay_pipeline.tests import run_cell_invoice_e2e_canary_v2 as canary
 
 
@@ -53,7 +53,7 @@ class CellCanaryV2Tests(unittest.TestCase):
             self.assertEqual(artifact.read_bytes(), b"unrelated artifact")
 
     def test_new_runtime_versions_preserve_old_callers_and_disable_schedule(self):
-        workflow_directory = Path(__file__).parents[1] / "cell_format" / "workflows"
+        workflow_directory = Path(__file__).parents[1] / "finpay_cluster_cell" / "workflows"
         report = (workflow_directory / "finpay_cell_reporting_v2.yml").read_text()
         acquisition = (workflow_directory / "finpay_digipos_cell_acquisition_v3.yml").read_text()
         self.assertIn("containerImage: finpay-cell-reporting:2.0", report)

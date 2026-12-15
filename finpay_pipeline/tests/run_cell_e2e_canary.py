@@ -13,11 +13,11 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from finpay_pipeline.cell_contracts import configured_cells, fingerprint, roster_fingerprint
-from finpay_pipeline.cell_database import CELL_MIGRATION
-from finpay_pipeline.cell_publication import ExistingSheetAdapter, GUARD_PREFIX, MANAGED_PREFIX, _editors_match
-from finpay_pipeline.cell_workflow import make_cell_sheet_client, run_cell_reporting
-from finpay_pipeline.digipos_scraper import _write_xhr_export
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import configured_cells, fingerprint, roster_fingerprint
+from finpay_pipeline.finpay_cluster_cell.cell_database import CELL_MIGRATION
+from finpay_pipeline.finpay_cluster_cell.cell_publication import ExistingSheetAdapter, GUARD_PREFIX, MANAGED_PREFIX, _editors_match
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client, run_cell_reporting
+from finpay_pipeline.finpay_cluster_cell.digipos_scraper import _write_xhr_export
 
 COPY_ID = "1OFPQJ4UMU83tXMJDGwN0GW5Zs66AAGnxXYlVNFeWWvg"
 TAB_ID = 1900150013

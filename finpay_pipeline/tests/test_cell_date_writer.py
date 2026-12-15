@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from finpay_pipeline.cell_publication import (
+from finpay_pipeline.finpay_cluster_cell.cell_publication import (
     CellWorksheetTarget, _bounded_date_write_batches, _display_only_sheet_requests,
     _expected_mandiri_editable_inputs, _invoice_spacer_ranges, publish_cell_date_blocks,
 )
@@ -693,15 +693,15 @@ class StatelessCellDateWriterTests(unittest.TestCase):
             len(json.dumps({"requests": managed_requests}).encode("utf-8")), max_bytes,
         )
 
-        with patch("finpay_pipeline.cell_publication.MAX_REQUEST_BYTES", max_bytes), \
-                patch("finpay_pipeline.cell_publication._managed_sheet_protection_requests",
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.MAX_REQUEST_BYTES", max_bytes), \
+                patch("finpay_pipeline.finpay_cluster_cell.cell_publication._managed_sheet_protection_requests",
                       side_effect=lambda target, *args, **kwargs:
                       managed_requests if target.role == "summary" else []), \
-                patch("finpay_pipeline.cell_publication._cell_layout_requests",
+                patch("finpay_pipeline.finpay_cluster_cell.cell_publication._cell_layout_requests",
                       return_value=([], [])), \
-                patch("finpay_pipeline.cell_publication.matrix_write_requests",
+                patch("finpay_pipeline.finpay_cluster_cell.cell_publication.matrix_write_requests",
                       return_value=[]), \
-                patch("finpay_pipeline.cell_publication_v2._date_format_requests",
+                patch("finpay_pipeline.finpay_cluster_cell.cell_publication_v2._date_format_requests",
                       return_value=[]):
             with self.assertRaisesRegex(ValueError, "date-block write batches exceed") as raised:
                 publish_cell_date_blocks(spreadsheet, self.targets, matrices, day)
@@ -1087,7 +1087,7 @@ class StatelessCellDateWriterTests(unittest.TestCase):
                 "fields": "userEnteredFormat.backgroundColor",
             }} for start, end in patch["spacer_ranges"]]
 
-        with patch("finpay_pipeline.cell_publication_v2._date_format_requests",
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication_v2._date_format_requests",
                    side_effect=white_spacer_requests):
             result = publish_cell_date_blocks(spreadsheet, self.targets, matrices, days[1])
 
@@ -1135,7 +1135,7 @@ class StatelessCellDateWriterTests(unittest.TestCase):
                 "fields": "userEnteredFormat.backgroundColor",
             }} for start, end in patch["spacer_ranges"]]
 
-        with patch("finpay_pipeline.cell_publication_v2._date_format_requests",
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication_v2._date_format_requests",
                    side_effect=accounting_spacer_requests):
             with self.assertRaisesRegex(ValueError, "invoice spacer formatting differs from the white fill contract") as raised:
                 publish_cell_date_blocks(spreadsheet, self.targets, matrices, days[1])
@@ -1216,8 +1216,8 @@ class StatelessCellDateWriterTests(unittest.TestCase):
                           if item["report_date"] == days[1])
         date_start = date_range["start_row"] - 1
         date_end = date_range["end_row"]
-        with patch("finpay_pipeline.cell_publication.MAX_REQUEST_BYTES", 6000), \
-                patch("finpay_pipeline.cell_publication_v2._date_format_requests",
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.MAX_REQUEST_BYTES", 6000), \
+                patch("finpay_pipeline.finpay_cluster_cell.cell_publication_v2._date_format_requests",
                       side_effect=white_spacer_requests):
             result = publish_cell_date_blocks(
                 spreadsheet, self.targets, matrices, days[1], rows_per_request=1,
@@ -1287,7 +1287,7 @@ class StatelessCellDateWriterTests(unittest.TestCase):
         for role in self.targets:
             spreadsheet.column_count[role] = 2
 
-        with patch("finpay_pipeline.cell_publication_v2._date_format_requests", return_value=[]):
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication_v2._date_format_requests", return_value=[]):
             publish_cell_date_blocks(spreadsheet, self.targets, matrices, day)
 
         self.assertEqual(spreadsheet.rows["summary"][0][:3],

@@ -4,19 +4,19 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from finpay_pipeline.cell_format import bulk_pipeline, pipeline, settings
-from finpay_pipeline.cell_format.settings import account_settings, selected_clusters
-from finpay_pipeline.cell_invoice_sheets import (
+from finpay_pipeline.finpay_cluster_cell import bulk_pipeline, pipeline, settings
+from finpay_pipeline.finpay_cluster_cell.settings import account_settings, selected_clusters
+from finpay_pipeline.finpay_cluster_cell.cell_invoice_sheets import (
     LINKAJA_CELL_HEADER_ROW_COUNT,
     LINKAJA_SHEET_NAME,
     linkaja_cell_header_merge_ranges,
     linkaja_cell_header_values,
 )
-from finpay_pipeline.cell_workflow import make_cell_sheet_client
-from finpay_pipeline.cell_publication import (
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client
+from finpay_pipeline.finpay_cluster_cell.cell_publication import (
     cell_sheet_publication_error, cell_sheet_validation_error, safe_cell_sheet_error,
 )
-from finpay_pipeline.cell_publication_v2 import ROLES, cell_worksheet_title
+from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import ROLES, cell_worksheet_title
 
 
 CLUSTER = "412110"
@@ -540,7 +540,7 @@ class CellSheetTargetTests(unittest.TestCase):
         client.drive_failures = [APIError(503)]
         client.open_failures = [APIError(503)]
 
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             resolved, spreadsheet_id = pipeline._spreadsheet_by_name(client, "Cell Reports")
             pipeline._verify_workbook(resolved, spreadsheet_id, "Cell Reports")
             pipeline._verify_workbook_access(resolved, _configuration())
@@ -665,7 +665,7 @@ class CellSheetTargetTests(unittest.TestCase):
         workbook.worksheet_listing_failures = [APIError(503)]
         store = MemoryOperationStore()
 
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             worksheet = pipeline._journaled_add_worksheet(
                 store, workbook, "MRW", worksheet_id=701,
             )
@@ -688,7 +688,7 @@ class CellSheetTargetTests(unittest.TestCase):
                 workbook.worksheet_listing_failures = list(failures)
                 store = MemoryOperationStore()
 
-                with patch("finpay_pipeline.cell_publication.time.sleep"):
+                with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep"):
                     with self.assertRaises(RuntimeError) as raised:
                         pipeline._journaled_add_worksheet(
                             store, workbook, "MRW", worksheet_id=701,

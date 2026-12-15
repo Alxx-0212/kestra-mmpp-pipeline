@@ -10,21 +10,21 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from finpay_pipeline.cell_contracts import (
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import (
     OBSERVED_CELL_ROSTER, configured_cells, roster_fingerprint,
 )
-from finpay_pipeline.cell_database import CellDatabaseTarget
-from finpay_pipeline.cell_format import (
+from finpay_pipeline.finpay_cluster_cell.cell_database import CellDatabaseTarget
+from finpay_pipeline.finpay_cluster_cell import (
     acquire_cell_day, copy_cell_sources_to_inbox, expand_cell_range,
     persist_cell_day, preprocess_cell_day, publish_cell_sheets, validate_sheet_range,
 )
-from finpay_pipeline.cell_format import settings
-from finpay_pipeline.cell_format import pipeline as cell_pipeline
-from finpay_pipeline.cell_format.pipeline import _load_prepared
-from finpay_pipeline.cell_calculation import build_cluster_report
-from finpay_pipeline.cell_publication_v2 import ROLES, build_cell_cluster_matrices_v2
-from finpay_pipeline.digipos_scraper import _write_xhr_export, expected_source_filename
-from finpay_pipeline.legacy import (
+from finpay_pipeline.finpay_cluster_cell import settings
+from finpay_pipeline.finpay_cluster_cell import pipeline as cell_pipeline
+from finpay_pipeline.finpay_cluster_cell.pipeline import _load_prepared
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import build_cluster_report
+from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import ROLES, build_cell_cluster_matrices_v2
+from finpay_pipeline.finpay_cluster_cell.digipos_scraper import _write_xhr_export, expected_source_filename
+from finpay_pipeline.finpay_cluster import (
     acquire_legacy_day, expand_legacy_range, verify_legacy_artifact,
 )
 
@@ -182,7 +182,7 @@ class CellFormatPipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "starts on 2026-10-01"):
             expand_cell_range("2026-09-30", CELL_START, self.cluster_id)
         with tempfile.TemporaryDirectory() as directory, patch(
-            "finpay_pipeline.cell_format.acquisition.scrape_cell_roster",
+            "finpay_pipeline.finpay_cluster_cell.acquisition.scrape_cell_roster",
         ) as scrape:
             with self.assertRaisesRegex(ValueError, "starts on 2026-10-01"):
                 acquire_cell_day("2026-09-30", self.cluster_id, "synthetic", directory)
@@ -196,7 +196,7 @@ class CellFormatPipelineTests(unittest.TestCase):
             ],
         }
         with tempfile.TemporaryDirectory() as directory, patch(
-            "finpay_pipeline.cell_format.acquisition.scrape_cell_roster", return_value=manifest,
+            "finpay_pipeline.finpay_cluster_cell.acquisition.scrape_cell_roster", return_value=manifest,
         ) as scrape:
             result = acquire_cell_day(CELL_START, self.cluster_id, "synthetic", directory)
             scrape.assert_called_once()
@@ -208,7 +208,7 @@ class CellFormatPipelineTests(unittest.TestCase):
             with zipfile.ZipFile(result["source_bundle"]) as archive:
                 self.assertEqual(archive.namelist(), ["manifest.json"])
         flow = (
-            Path(__file__).parents[1] / "cell_format" / "workflows"
+            Path(__file__).parents[1] / "finpay_cluster_cell" / "workflows"
             / "finpay_cell_range_v1.yml"
         )
         text = flow.read_text(encoding="utf-8")
@@ -276,7 +276,7 @@ class CellFormatPipelineTests(unittest.TestCase):
             bundle, bundle_sha256 = source_bundle(root, CELL_START)
             inbox = root / "finpay inbox"
             with patch(
-                "finpay_pipeline.cell_format.acquisition.os.replace",
+                "finpay_pipeline.finpay_cluster_cell.acquisition.os.replace",
                 side_effect=OSError("injected promotion failure"),
             ):
                 with self.assertRaisesRegex(OSError, "injected promotion failure"):
@@ -322,7 +322,7 @@ class CellFormatPipelineTests(unittest.TestCase):
             return {"artifact": f"{cluster_id}.xlsx", "row_count": 3, "sha256": digest}
 
         with tempfile.TemporaryDirectory() as directory, patch(
-            "finpay_pipeline.legacy.acquisition._download_cluster", side_effect=download,
+            "finpay_pipeline.finpay_cluster.acquisition._download_cluster", side_effect=download,
         ) as call:
             result = acquire_legacy_day(
                 "2026-10-13", "411311", "synthetic", directory,
@@ -339,8 +339,8 @@ class CellFormatPipelineTests(unittest.TestCase):
             return {"artifact": f"{cluster_id}.xlsx", "row_count": 3, "sha256": "ignored"}
 
         with tempfile.TemporaryDirectory() as directory, \
-                patch("finpay_pipeline.legacy.acquisition.MAX_LEGACY_ARTIFACT_BYTES", 4), \
-                patch("finpay_pipeline.legacy.acquisition._download_cluster", side_effect=download) as call:
+                patch("finpay_pipeline.finpay_cluster.acquisition.MAX_LEGACY_ARTIFACT_BYTES", 4), \
+                patch("finpay_pipeline.finpay_cluster.acquisition._download_cluster", side_effect=download) as call:
             with self.assertRaisesRegex(ValueError, "exceeds size limit"):
                 acquire_legacy_day("2026-10-13", "411311", "synthetic", directory)
             self.assertEqual(call.call_args.kwargs["max_file_bytes"], 4)
@@ -369,7 +369,7 @@ class CellFormatPipelineTests(unittest.TestCase):
                 )
 
             artifact.write_bytes(b"12345")
-            with patch("finpay_pipeline.legacy.acquisition.MAX_LEGACY_ARTIFACT_BYTES", 4):
+            with patch("finpay_pipeline.finpay_cluster.acquisition.MAX_LEGACY_ARTIFACT_BYTES", 4):
                 with self.assertRaisesRegex(ValueError, "exceeds size limit"):
                     verify_legacy_artifact(
                         str(artifact), str(manifest_path), digest, "2026-10-13", "411311",
@@ -655,10 +655,10 @@ class CellFormatPipelineTests(unittest.TestCase):
     def test_new_workflow_inline_python_compiles(self):
         package = Path(__file__).parents[1]
         workflows = {
-            package / "legacy" / "workflows" / name
+            package / "finpay_cluster" / "workflows" / name
             for name in ("finpay_legacy_day_v1.yml", "finpay_legacy_range_v1.yml")
         } | {
-            package / "cell_format" / "workflows" / name
+            package / "finpay_cluster_cell" / "workflows" / name
             for name in ("finpay_cell_day_v1.yml", "finpay_cell_range_v1.yml")
         }
         for path in sorted(workflows):

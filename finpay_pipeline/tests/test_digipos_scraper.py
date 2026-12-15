@@ -7,8 +7,8 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from finpay_pipeline.loading import load_and_validate_schema
-from finpay_pipeline.digipos_scraper import (
+from finpay_pipeline.finpay_cluster.loading import load_and_validate_schema
+from finpay_pipeline.finpay_cluster.digipos_scraper import (
     CLUSTERS,
     HEADERS,
     _download_via_datatables_xhr,
@@ -107,7 +107,7 @@ class DigiPosParallelAcquisitionTest(unittest.TestCase):
                             active -= 1
 
                 with TemporaryDirectory() as tmp_dir:
-                    with patch("finpay_pipeline.digipos_scraper._download_cluster", side_effect=download) as mocked:
+                    with patch("finpay_pipeline.finpay_cluster.digipos_scraper._download_cluster", side_effect=download) as mocked:
                         kwargs = {} if workers == 3 else {"max_workers": workers}
                         manifest = scrape_all_clusters("2026-09-28", "test-only", tmp_dir, **kwargs)
                     self.assertTrue((Path(tmp_dir) / "digipos_manifest.json").exists())
@@ -128,7 +128,7 @@ class DigiPosParallelAcquisitionTest(unittest.TestCase):
             directory = Path(tmp_dir)
             manifest_path = directory / "digipos_manifest.json"
             manifest_path.write_text("stale manifest", encoding="utf-8")
-            with patch("finpay_pipeline.digipos_scraper._download_cluster", side_effect=download) as mocked:
+            with patch("finpay_pipeline.finpay_cluster.digipos_scraper._download_cluster", side_effect=download) as mocked:
                 with self.assertRaisesRegex(RuntimeError, "retries exhausted"):
                     scrape_all_clusters("2026-09-28", "test-only", tmp_dir)
             self.assertEqual(mocked.call_count, len(CLUSTERS))
@@ -179,7 +179,7 @@ class DigiPosParallelAcquisitionTest(unittest.TestCase):
         sync_api.sync_playwright = playwright_context
         with TemporaryDirectory() as tmp_dir:
             with patch.dict(sys.modules, {"playwright.sync_api": sync_api}):
-                with patch("finpay_pipeline.digipos_scraper._download_one_cluster", side_effect=download):
+                with patch("finpay_pipeline.finpay_cluster.digipos_scraper._download_one_cluster", side_effect=download):
                     scrape_all_clusters("2026-09-28", "test-only", tmp_dir)
 
         self.assertEqual(len(browsers), len(CLUSTERS))
@@ -195,7 +195,7 @@ class DigiPosParallelAcquisitionTest(unittest.TestCase):
         sync_api = ModuleType("playwright.sync_api")
         sync_api.sync_playwright = lambda: context
         with patch.dict(sys.modules, {"playwright.sync_api": sync_api}):
-            with patch("finpay_pipeline.digipos_scraper._download_one_cluster", side_effect=RuntimeError("failed")):
+            with patch("finpay_pipeline.finpay_cluster.digipos_scraper._download_one_cluster", side_effect=RuntimeError("failed")):
                 with self.assertRaisesRegex(RuntimeError, "failed"):
                     _download_cluster(CLUSTERS[0], date(2026, 9, 28), "test-only", Path("."), 5)
         browser.close.assert_called_once_with()

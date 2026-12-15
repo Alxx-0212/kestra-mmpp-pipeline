@@ -3,9 +3,9 @@
 This package-level path remains as a compatibility index. Current release
 instructions are grouped by project:
 
-- [Cell-format build, commissioning, and recovery](cell_format/docs/production-replication.md).
-- [Legacy v5 release notes](legacy/docs/production-replication.md).
-- [Legacy reversal/monthly plan](legacy/docs/reversal-monthly-implementation-plan.md).
+- [Cell-format build, commissioning, and recovery](finpay_cluster_cell/docs/production-replication.md).
+- [Legacy v5 release notes](finpay_cluster/docs/production-replication.md).
+- [Legacy reversal/monthly plan](finpay_cluster/docs/reversal-monthly-implementation-plan.md).
 
 The historical records below are retained for existing references. They document
 past approvals only; they do not authorize current or future live actions. Apply
@@ -124,12 +124,12 @@ production deployment, commit, push, or registry publication.
 ### 6.2 One-Time 2026-11-15 Development Reset Authorization
 
 The full historical record is retained in the
-[cell-format production guide](cell_format/docs/production-replication.md#62-one-time-2026-11-15-development-reset-authorization).
+[cell-format production guide](finpay_cluster_cell/docs/production-replication.md#62-one-time-2026-11-15-development-reset-authorization).
 It was limited to the confirmed non-production stack and workbook and authorizes
 no later reset or live operation.
 
 ## Local Bulk Canary Result
 
 Historical evidence is retained in the
-[cell-format production guide](cell_format/docs/production-replication.md#local-bulk-canary-result).
+[cell-format production guide](finpay_cluster_cell/docs/production-replication.md#local-bulk-canary-result).
 It is not production approval or authorization for a new live Sheet mutation.

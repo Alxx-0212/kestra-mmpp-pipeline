@@ -144,14 +144,14 @@ class LiveDesignRunScopeTests(unittest.TestCase):
         client = SimpleNamespace(http_client=SimpleNamespace(request=Mock()))
         response = object()
         client.http_client.request.side_effect = [ReadTimeout("read"), response]
-        with patch("finpay_pipeline.cell_workflow.make_cell_sheet_client", return_value=client), \
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.make_cell_sheet_client", return_value=client), \
                 patch.object(run.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
             original = client.http_client.request
             run.design_client({})
             self.assertIs(client.http_client.request("get", "https://example.test"), response)
             self.assertEqual(original.call_count, 2)
         client = SimpleNamespace(http_client=SimpleNamespace(request=Mock(side_effect=ReadTimeout("write"))))
-        with patch("finpay_pipeline.cell_workflow.make_cell_sheet_client", return_value=client), patch.object(run.time, "sleep"):
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.make_cell_sheet_client", return_value=client), patch.object(run.time, "sleep"):
             original = client.http_client.request
             run.design_client({})
             with self.assertRaises(ReadTimeout):

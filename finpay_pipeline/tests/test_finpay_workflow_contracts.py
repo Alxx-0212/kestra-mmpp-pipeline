@@ -1,4 +1,3 @@
-import ast
 import json
 import os
 import re
@@ -10,20 +9,20 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
-from finpay_pipeline.database import postgres_dsn_from_env
-from finpay_pipeline.cell_format.settings import database_target
+from finpay_pipeline.finpay_cluster import database, monthly, sheets_common
+from finpay_pipeline.finpay_cluster.database import postgres_dsn_from_env
+from finpay_pipeline.finpay_cluster_cell.settings import database_target
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 FINPAY_ROOT = REPOSITORY_ROOT / "finpay_pipeline"
-CELL_WORKFLOW_DIR = FINPAY_ROOT / "cell_format" / "workflows"
-LEGACY_WORKFLOW_DIR = FINPAY_ROOT / "legacy" / "workflows"
+CELL_WORKFLOW_DIR = FINPAY_ROOT / "finpay_cluster_cell" / "workflows"
+LEGACY_WORKFLOW_DIR = FINPAY_ROOT / "finpay_cluster" / "workflows"
 WORKFLOW_PATH = LEGACY_WORKFLOW_DIR / "finpay_pipeline.yml"
 MONTHLY_WORKFLOW_PATH = LEGACY_WORKFLOW_DIR / "finpay_monthly_materialization.yml"
-PACKAGE_API_PATH = REPOSITORY_ROOT / "finpay_pipeline" / "__init__.py"
-LEGACY_OPERATING_GUIDE_PATH = FINPAY_ROOT / "legacy" / "docs" / "operating-guide.md"
-CELL_OPERATING_GUIDE_PATH = FINPAY_ROOT / "cell_format" / "docs" / "operating-guide.md"
-CELL_PRODUCTION_REPLICATION_PATH = FINPAY_ROOT / "cell_format" / "docs" / "production-replication.md"
+LEGACY_OPERATING_GUIDE_PATH = FINPAY_ROOT / "finpay_cluster" / "docs" / "operating-guide.md"
+CELL_OPERATING_GUIDE_PATH = FINPAY_ROOT / "finpay_cluster_cell" / "docs" / "operating-guide.md"
+CELL_PRODUCTION_REPLICATION_PATH = FINPAY_ROOT / "finpay_cluster_cell" / "docs" / "production-replication.md"
 
 
 EXPECTED_TASK_IDS = {
@@ -105,29 +104,11 @@ def _monthly_workflow_text():
     return MONTHLY_WORKFLOW_PATH.read_text(encoding="utf-8")
 
 
-def _literal_package_exports():
-    module = ast.parse(PACKAGE_API_PATH.read_text(encoding="utf-8"))
-    for statement in module.body:
-        if not isinstance(statement, ast.Assign):
-            continue
-        if any(
-            isinstance(target, ast.Name) and target.id == "__all__"
-            for target in statement.targets
-        ):
-            return set(ast.literal_eval(statement.value))
-    raise AssertionError("finpay_pipeline.__all__ is not a literal assignment")
-
-
-def _workflow_imports(text):
-    imported = set()
-    pattern = re.compile(
-        r"from finpay_pipeline import\s+(?:([^\n(][^\n]*)|\((.*?)\))",
-        re.DOTALL,
+def _workflow_import_modules(text):
+    return re.findall(
+        r"(?m)^\s*from\s+(finpay_pipeline(?:\.[A-Za-z_]\w*)*)\s+import\b",
+        text,
     )
-    for single_line, grouped in pattern.findall(text):
-        raw_names = single_line or grouped
-        imported.update(re.findall(r"\b[A-Za-z_]\w*\b", raw_names))
-    return imported
 
 
 def _task_block(text, task_id):
@@ -308,11 +289,32 @@ class FinPayWorkflowContractTest(unittest.TestCase):
             MONTHLY_WORKFLOW_PATH.read_text(encoding="utf-8"),
         )
 
-    def test_every_workflow_import_is_in_the_public_api(self):
-        workflow_imports = _workflow_imports(_workflow_text())
-        package_exports = _literal_package_exports()
-        self.assertTrue(workflow_imports)
-        self.assertEqual(workflow_imports - package_exports, set())
+    def test_legacy_workflows_import_their_project_modules_directly(self):
+        workflow_modules = {}
+        for path in sorted(LEGACY_WORKFLOW_DIR.glob("*.yml")):
+            modules = _workflow_import_modules(path.read_text(encoding="utf-8"))
+            workflow_modules[path.name] = modules
+            with self.subTest(workflow=path.name):
+                self.assertNotIn("finpay_pipeline", modules)
+                for module in modules:
+                    self.assertTrue(
+                        module == "finpay_pipeline.finpay_cluster"
+                        or module.startswith("finpay_pipeline.finpay_cluster."),
+                        module,
+                    )
+                    if module == "finpay_pipeline.finpay_cluster":
+                        source_path = FINPAY_ROOT / "finpay_cluster" / "__init__.py"
+                    else:
+                        source_path = REPOSITORY_ROOT.joinpath(*module.split("."))
+                        source_path = source_path.with_suffix(".py")
+                    self.assertTrue(source_path.is_file(), module)
+
+        for name in (
+            "finpay_pipeline.yml",
+            "finpay_monthly_materialization.yml",
+            "finpay_digipos_acquisition.yml",
+        ):
+            self.assertTrue(workflow_modules[name], name)
 
     def test_dry_run_guards_every_production_side_effect_task(self):
         text = _workflow_text()
@@ -345,12 +347,6 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         task_block = _task_block(_workflow_text(), "upload_to_sheets")
         self.assertIn("REPORT_DATE:", task_block)
         self.assertIn('report_date=os.environ["REPORT_DATE"]', task_block)
-
-    def test_compatibility_facades_reexport_the_package(self):
-        expected = "from finpay_pipeline import *"
-        for relative_path in ("pipeline.py", "pipeline_refactored.py"):
-            facade = (REPOSITORY_ROOT / "finpay_pipeline" / relative_path).read_text(encoding="utf-8")
-            self.assertIn(expected, facade)
 
     def test_canonical_readme_documents_current_workflow_contracts(self):
         legacy_guide = LEGACY_OPERATING_GUIDE_PATH.read_text(encoding="utf-8")
@@ -751,10 +747,10 @@ class FinPayWorkflowContractTest(unittest.TestCase):
                         task,
                     )
                 self.assertIn(
-                    "from finpay_pipeline.cell_format.settings import database_target",
+                    "from finpay_pipeline.finpay_cluster_cell.settings import database_target",
                     task,
                 )
-                self.assertIn("from finpay_pipeline.cell_database import preflight_cell_database", task)
+                self.assertIn("from finpay_pipeline.finpay_cluster_cell.cell_database import preflight_cell_database", task)
                 self.assertIn("target = database_target()", task)
                 self.assertRegex(
                     task,
@@ -774,7 +770,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
             flow = (CELL_WORKFLOW_DIR / workflow_name).read_text()
             with self.subTest(workflow=workflow_name):
                 task = _task_block(flow, task_id)
-                self.assertIn("from finpay_pipeline.cell_database import safe_cell_database_error", task)
+                self.assertIn("from finpay_pipeline.finpay_cluster_cell.cell_database import safe_cell_database_error", task)
                 self.assertIn(error_prefix, task)
                 self.assertIn("safe_cell_database_error(exc)", task)
                 self.assertIn(") from None", task)
@@ -789,7 +785,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
                 flow = (CELL_WORKFLOW_DIR / workflow).read_text()
                 task = _task_block(flow, task_id)
                 self.assertIn("import json", task)
-                self.assertIn("from finpay_pipeline.cell_publication import safe_cell_sheet_error", task)
+                self.assertIn("from finpay_pipeline.finpay_cluster_cell.cell_publication import safe_cell_sheet_error", task)
                 self.assertNotIn("str(exc)", task)
                 if workflow == "finpay_cell_day_v1.yml":
                     self.assertIn("safe_cell_sheet_error(exc, publication=True)", task)
@@ -827,6 +823,104 @@ class FinPayWorkflowContractTest(unittest.TestCase):
         dockerfile = (REPOSITORY_ROOT / "finpay_pipeline/Dockerfile.cell-reporting").read_text()
         self.assertRegex(dockerfile, r"(?m)^ENV PYTHONPATH=/app$")
 
+    def test_cell_reporting_image_prunes_retired_paths_before_copy(self):
+        dockerfile = (REPOSITORY_ROOT / "finpay_pipeline/Dockerfile.cell-reporting").read_text()
+        self.assertIn(
+            "from finpay_pipeline.finpay_cluster_cell.cell_workflow import run_cell_reporting_v2",
+            dockerfile,
+        )
+        cleanup_start = dockerfile.index("RUN rm -rf ")
+        first_copy = dockerfile.index("COPY ")
+        self.assertLess(cleanup_start, first_copy)
+        cleanup_end = dockerfile.index("\nCOPY ", cleanup_start)
+        removed_paths = re.findall(
+            r"/app/finpay_pipeline/[A-Za-z0-9_./-]+",
+            dockerfile[cleanup_start:cleanup_end],
+        )
+        expected_paths = {
+            "/app/finpay_pipeline/__init__.py",
+            "/app/finpay_pipeline/cell_format",
+            "/app/finpay_pipeline/legacy",
+            "/app/finpay_pipeline/cell_calculation.py",
+            "/app/finpay_pipeline/cell_contracts.py",
+            "/app/finpay_pipeline/cell_database.py",
+            "/app/finpay_pipeline/cell_design.py",
+            "/app/finpay_pipeline/cell_detail_sheets.py",
+            "/app/finpay_pipeline/cell_invoice_sheets.py",
+            "/app/finpay_pipeline/cell_notifications.py",
+            "/app/finpay_pipeline/cell_observability.py",
+            "/app/finpay_pipeline/cell_progress.py",
+            "/app/finpay_pipeline/cell_publication.py",
+            "/app/finpay_pipeline/cell_publication_v2.py",
+            "/app/finpay_pipeline/cell_sheets.py",
+            "/app/finpay_pipeline/cell_workflow.py",
+            "/app/finpay_pipeline/digipos_cells.py",
+            "/app/finpay_pipeline/classification.py",
+            "/app/finpay_pipeline/database.py",
+            "/app/finpay_pipeline/dedup.py",
+            "/app/finpay_pipeline/detail_exports.py",
+            "/app/finpay_pipeline/digipos_scraper.py",
+            "/app/finpay_pipeline/integrity.py",
+            "/app/finpay_pipeline/loading.py",
+            "/app/finpay_pipeline/monthly.py",
+            "/app/finpay_pipeline/sheets_common.py",
+            "/app/finpay_pipeline/summary.py",
+            "/app/finpay_pipeline/summary_sheets.py",
+            "/app/finpay_pipeline/unusual_sheets.py",
+            "/app/finpay_pipeline/pipeline.py",
+            "/app/finpay_pipeline/pipeline_refactored.py",
+        }
+        self.assertEqual(set(removed_paths), expected_paths)
+        self.assertEqual(len(removed_paths), len(expected_paths))
+
+    def test_legacy_scraper_image_uses_only_the_project_package(self):
+        dockerfile = (REPOSITORY_ROOT / "finpay_pipeline/Dockerfile.digipos-scraper").read_text()
+        self.assertIn(
+            "COPY finpay_pipeline/finpay_cluster ./finpay_pipeline/finpay_cluster",
+            dockerfile,
+        )
+        self.assertNotIn("finpay_pipeline/digipos_scraper.py", dockerfile)
+        self.assertNotIn("finpay_pipeline/__init__.py", dockerfile)
+        self.assertNotIn("./digipos_scraper.py", dockerfile)
+        workflow = (LEGACY_WORKFLOW_DIR / "finpay_digipos_acquisition.yml").read_text()
+        self.assertIn(
+            "from finpay_pipeline.finpay_cluster.digipos_scraper import scrape_all_clusters",
+            workflow,
+        )
+
+    def test_single_day_e2e_runner_rewrites_canonical_cell_imports(self):
+        from finpay_pipeline.tests import run_cell_single_day_e2e
+
+        profile = {
+            "writer_email": "writer@example.test",
+            "finance_emails": ["finance@example.test"],
+            "target_worksheet_ids": {
+                run_cell_single_day_e2e.ACCOUNT: {
+                    "summary": 1001,
+                    "invoice": 1002,
+                    "unusual": 1003,
+                    "reversal": 1004,
+                },
+            },
+        }
+        source = (CELL_WORKFLOW_DIR / "finpay_cell_day_v1.yml").read_text()
+        rendered = run_cell_single_day_e2e.add_profile_prefix(source, profile)
+        self.assertEqual(
+            rendered.count(
+                "from finpay_pipeline.finpay_cluster_cell.cell_workflow import decode_cell_google_credentials",
+            ),
+            2,
+        )
+        self.assertEqual(
+            rendered.count("from finpay_pipeline.finpay_cluster_cell import settings as _e2e_settings"),
+            2,
+        )
+        self.assertIn(
+            "from finpay_pipeline.finpay_cluster_cell import validate_sheet_range",
+            rendered,
+        )
+        self.assertNotIn("from finpay_pipeline import", rendered)
+
 
 class FinPayMonthlyWorkflowContractTest(unittest.TestCase):
     def test_monthly_flow_identity_and_inputs(self):
@@ -850,17 +944,18 @@ class FinPayMonthlyWorkflowContractTest(unittest.TestCase):
         self.assertIn("publish_finpay_monthly_snapshot", text)
         self.assertIn("source_fingerprint", text)
 
-    def test_daily_upload_uses_public_package_migration_contract(self):
+    def test_daily_upload_uses_database_module_contract(self):
         text = _workflow_text()
         task = _task_block(text, "persist_raw_transactions_to_db")
         self.assertIn("write_finpay_dataframe_to_postgres", task)
         self.assertIn("finpay_source_sha256", task)
         self.assertNotIn("ensure_finpay_monthly_model", task)
 
-    def test_monthly_workflow_imports_are_in_the_public_api(self):
-        workflow_imports = _workflow_imports(_monthly_workflow_text())
-        package_exports = _literal_package_exports()
-        self.assertEqual(workflow_imports - package_exports, set())
+    def test_monthly_workflow_uses_owned_modules(self):
+        modules = _workflow_import_modules(_monthly_workflow_text())
+        self.assertIn("finpay_pipeline.finpay_cluster.monthly", modules)
+        self.assertIn("finpay_pipeline.finpay_cluster.database", modules)
+        self.assertIn("finpay_pipeline.finpay_cluster.sheets_common", modules)
 
     def test_monthly_publication_is_queued_through_sheet_write_and_audit(self):
         text = _monthly_workflow_text()
@@ -917,13 +1012,21 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
             return self.client
 
         # Only the external boundaries are faked; execute the workflow's real script.
-        self.package = ModuleType("finpay_pipeline")
-        self.package.make_gspread_client = Mock(side_effect=make_client)
-        self.package.write_finpay_monthly_to_gsheet = Mock(
+        self.make_client = Mock(side_effect=make_client)
+        self.write_monthly = Mock(
             return_value={"worksheet": "synthetic monthly worksheet", "rows": 7}
         )
-        self.package.postgres_dsn_from_env = Mock(return_value="synthetic-not-a-dsn")
-        self.package.mark_finpay_google_publication_status = Mock()
+        self.get_dsn = Mock(return_value="synthetic-not-a-dsn")
+        self.audit_publication = Mock()
+        self.patchers = (
+            patch.object(sheets_common, "make_gspread_client", self.make_client),
+            patch.object(monthly, "write_finpay_monthly_to_gsheet", self.write_monthly),
+            patch.object(database, "postgres_dsn_from_env", self.get_dsn),
+            patch.object(monthly, "mark_finpay_google_publication_status", self.audit_publication),
+        )
+        for patcher in self.patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.kestra = ModuleType("kestra")
         self.outputs = Mock()
         self.kestra.Kestra = SimpleNamespace(outputs=self.outputs)
@@ -934,7 +1037,7 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
         script = textwrap.dedent(task.split("    script: |\n", 1)[1])
         with (
             patch.dict(os.environ, self.env, clear=True),
-            patch.dict(sys.modules, {"finpay_pipeline": self.package, "kestra": self.kestra}),
+            patch.dict(sys.modules, {"kestra": self.kestra}),
             patch.object(sys, "path", list(sys.path)),
         ):
             exec(compile(script, str(MONTHLY_WORKFLOW_PATH), "exec"), {})
@@ -947,13 +1050,13 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
         return artifact
 
     def test_failed_preview_raises_after_failed_artifact_and_output(self):
-        self.package.write_finpay_monthly_to_gsheet.side_effect = RuntimeError("synthetic Sheets outage")
+        self.write_monthly.side_effect = RuntimeError("synthetic Sheets outage")
         with self.assertRaisesRegex(RuntimeError, "synthetic Sheets outage"):
             self._execute_task()
         artifact = self._assert_write_result("FAILED")
         self.assertEqual(artifact["error"], "synthetic Sheets outage")
-        self.package.postgres_dsn_from_env.assert_not_called()
-        self.package.mark_finpay_google_publication_status.assert_not_called()
+        self.get_dsn.assert_not_called()
+        self.audit_publication.assert_not_called()
         self.assertEqual(len(self.credential_paths), 1)
         self.assertFalse(self.credential_paths[0].exists())
 
@@ -964,14 +1067,14 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "GCP_SA_KEY"):
                     self._execute_task()
                 self._assert_write_result("FAILED")
-        self.package.make_gspread_client.assert_not_called()
-        self.package.write_finpay_monthly_to_gsheet.assert_not_called()
-        self.package.postgres_dsn_from_env.assert_not_called()
-        self.package.mark_finpay_google_publication_status.assert_not_called()
+        self.make_client.assert_not_called()
+        self.write_monthly.assert_not_called()
+        self.get_dsn.assert_not_called()
+        self.audit_publication.assert_not_called()
 
     def test_published_failure_audits_failed_before_raising(self):
         self.result["published"] = True
-        self.package.write_finpay_monthly_to_gsheet.side_effect = RuntimeError("synthetic Sheets outage")
+        self.write_monthly.side_effect = RuntimeError("synthetic Sheets outage")
 
         def audit(dsn, publication_id, status, error):
             self.assertEqual((dsn, publication_id, status, error), (
@@ -980,10 +1083,10 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
             self._assert_write_result("FAILED")
             self.assertFalse(self.credential_paths[0].exists())
 
-        self.package.mark_finpay_google_publication_status.side_effect = audit
+        self.audit_publication.side_effect = audit
         with self.assertRaisesRegex(RuntimeError, "synthetic Sheets outage"):
             self._execute_task()
-        self.package.mark_finpay_google_publication_status.assert_called_once()
+        self.audit_publication.assert_called_once()
 
     def test_published_missing_credentials_are_audited(self):
         self.result["published"] = True
@@ -991,7 +1094,7 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "GCP_SA_KEY"):
             self._execute_task()
         artifact = self._assert_write_result("FAILED")
-        self.package.mark_finpay_google_publication_status.assert_called_once_with(
+        self.audit_publication.assert_called_once_with(
             "synthetic-not-a-dsn", "synthetic-publication", "FAILED", artifact["error"]
         )
 
@@ -1000,12 +1103,12 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
             self.credential_paths.append(Path(path))
             raise RuntimeError("synthetic client failure")
 
-        self.package.make_gspread_client.side_effect = fail_client
+        self.make_client.side_effect = fail_client
         with self.assertRaisesRegex(RuntimeError, "synthetic client failure"):
             self._execute_task()
         self._assert_write_result("FAILED")
         self.assertFalse(self.credential_paths[0].exists())
-        self.package.write_finpay_monthly_to_gsheet.assert_not_called()
+        self.write_monthly.assert_not_called()
 
     def test_success_retains_writer_call_artifact_and_separate_audit(self):
         for published in (False, True):
@@ -1019,23 +1122,23 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
                     "worksheet": "synthetic monthly worksheet",
                     "rows": 7,
                 })
-                self.package.write_finpay_monthly_to_gsheet.assert_called_with(
+                self.write_monthly.assert_called_with(
                     self.client,
                     spreadsheet_title="synthetic spreadsheet",
                     worksheet_title="synthetic monthly worksheet",
                     result=self.result,
                 )
                 self.assertFalse(self.credential_paths[-1].exists())
-        self.package.postgres_dsn_from_env.assert_not_called()
-        self.package.mark_finpay_google_publication_status.assert_not_called()
+        self.get_dsn.assert_not_called()
+        self.audit_publication.assert_not_called()
         self._execute_task("record_finpay_monthly_google_status")
-        self.package.mark_finpay_google_publication_status.assert_called_once_with(
+        self.audit_publication.assert_called_once_with(
             "synthetic-not-a-dsn", "synthetic-publication", "COMPLETE", None
         )
 
     def test_failed_attempt_can_be_retried_then_recorded_complete(self):
         self.result["published"] = True
-        self.package.write_finpay_monthly_to_gsheet.side_effect = [
+        self.write_monthly.side_effect = [
             RuntimeError("synthetic transient outage"),
             {"worksheet": "synthetic monthly worksheet", "rows": 7},
         ]
@@ -1046,7 +1149,7 @@ class FinPayMonthlyGoogleWriterBehaviorTest(unittest.TestCase):
         self._assert_write_result("COMPLETE")
         self._execute_task("record_finpay_monthly_google_status")
         self.assertEqual(
-            [call.args[2] for call in self.package.mark_finpay_google_publication_status.call_args_list],
+            [call.args[2] for call in self.audit_publication.call_args_list],
             ["FAILED", "COMPLETE"],
         )
         self.assertEqual(len(self.credential_paths), 2)

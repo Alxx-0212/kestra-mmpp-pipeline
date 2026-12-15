@@ -435,6 +435,13 @@ For the MOROWALI repair path, seed the legacy workbook as cluster `421318`,
 stop legacy rows before the live DigiPOS extract starts, then load the live
 Top Up CSV inbox idempotently:
 
+The `--inbox` below is a placeholder, not a bundled source. Supply a verified
+CSV directory covering the requested cluster and date range before considering
+the command. `--reset-topup-data` is destructive: a live repair requires fresh
+approval for the exact target and scope, stopped mutation paths, a target guard,
+and an external checksum-verified backup. Do not run this example against live
+data solely because it appears here.
+
 ```bash
 python -m finpay_topup_pipeline restore-dashboard-data \
   --dsn "host=localhost port=5433 dbname=finpay user=finpay password=finpay" \
@@ -445,7 +452,7 @@ python -m finpay_topup_pipeline restore-dashboard-data \
   --opening-balance 67967075 \
   --legacy-from-date 2026-08-01 \
   --legacy-before-date 2026-08-11 \
-  --inbox tmp/finpay-topup-live-421318-20260811-20260818-recheck \
+  --inbox "<verified-topup-csv-directory>" \
   --refresh-start 2026-08-11 \
   --refresh-end 2026-08-18 \
   --users 421318_A

@@ -4,7 +4,6 @@ WORKDIR /app
 COPY finpay_pipeline/requirements.txt /tmp/requirements.txt
 RUN python -m pip install --no-cache-dir -r /tmp/requirements.txt
 RUN mkdir -p /app/finpay_pipeline_grist
-COPY finpay_pipeline/*.py /app/finpay_pipeline/
 COPY finpay_pipeline/cell_format /app/finpay_pipeline/cell_format
 COPY finpay_pipeline/legacy /app/finpay_pipeline/legacy
 COPY finpay_pipeline_grist/*.py /app/finpay_pipeline_grist/

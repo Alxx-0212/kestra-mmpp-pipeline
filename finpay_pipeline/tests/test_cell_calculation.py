@@ -3,13 +3,13 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from finpay_pipeline.cell_calculation import (
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import (
     CellReportConfig, affected_publication_range, build_cluster_report,
     calculate_cell_day, category_measures, detail_categories,
     iter_recalculate_stale_history, mandiri_measures,
 )
-from finpay_pipeline.cell_contracts import fingerprint
-from finpay_pipeline.classification import _collect_validation_unusual_transactions
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+from finpay_pipeline.finpay_cluster_cell.classification import _collect_validation_unusual_transactions
 
 
 class CellCalculationTests(unittest.TestCase):
@@ -125,7 +125,7 @@ class CellCalculationTests(unittest.TestCase):
         self.assertNotEqual(facts[0]["generation_id"], facts[1]["generation_id"])
 
     def test_family_validation_runs_once_per_cell(self):
-        with patch("finpay_pipeline.cell_calculation._collect_validation_unusual_transactions",
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_calculation._collect_validation_unusual_transactions",
                    wraps=_collect_validation_unusual_transactions) as evaluate:
             self.prepare("412111", [self.row()])
         self.assertEqual(evaluate.call_count, 1)

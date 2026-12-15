@@ -1,0 +1,298 @@
+id: finpay_cell_bulk_v1
+namespace: finance.finpay
+
+concurrency:
+  limit: 1
+  behavior: QUEUE
+
+variables:
+  cell_cluster_group: "ALL"
+  cell_reporting_network: "kestra-mmpp-local-20261020_mmpp-finance-network"
+  cell_spreadsheet_id: ""
+  cell_spreadsheet_name: "{{ secret('FINPAY_CELL_SPREADSHEET_NAME') }}"
+  cell_worksheet_ids_json: ""
+
+inputs:
+  - id: start_date
+    type: STRING
+    required: true
+  - id: end_date
+    type: STRING
+    required: true
+  - id: cluster_id
+    type: STRING
+    defaults: "{{ vars.cell_cluster_group }}"
+    description: "One configured cluster, comma-separated cluster group, or ALL. Dates are inclusive."
+  - id: scrape_workers
+    type: INT
+    defaults: 2
+    min: 1
+    max: 4
+  - id: dry_run
+    type: BOOLEAN
+    defaults: true
+  - id: write_gsheet
+    type: BOOLEAN
+    defaults: false
+  - id: send_telegram
+    type: BOOLEAN
+    defaults: false
+tasks:
+  - id: preflight_cell_bulk_targets
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: "{{ vars.cell_reporting_network }}"
+    timeout: PT1M
+    env:
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+      WRITE_GSHEET: "{{ inputs.write_gsheet }}"
+      DRY_RUN: "{{ inputs.dry_run }}"
+      CELL_FORMAT_SPREADSHEET_ID: "{{ vars.cell_spreadsheet_id }}"
+      CELL_FORMAT_SPREADSHEET_NAME: "{{ vars.cell_spreadsheet_name }}"
+      CELL_FORMAT_WRITER_EMAIL: "{{ secret('FINPAY_CELL_WRITER_EMAIL') }}"
+      CELL_FORMAT_FINANCE_EMAILS: "{{ secret('FINPAY_CELL_FINANCE_EMAILS') }}"
+      CELL_FORMAT_WORKSHEET_IDS: "{{ vars.cell_worksheet_ids_json }}"
+      GCP_SA_KEY: "{{ secret('GCP_SA_KEY') }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.finpay_cluster_cell.cell_workflow import decode_cell_google_credentials
+      from finpay_pipeline.finpay_cluster_cell import expand_cell_range
+      from finpay_pipeline.finpay_cluster_cell.bulk_pipeline import validate_cell_bulk_sheet_range
+      from finpay_pipeline.finpay_cluster_cell.cell_observability import observed
+
+      expand_cell_range = observed("range_expansion")(expand_cell_range)
+      validate_cell_bulk_sheet_range = observed("target_validation")(validate_cell_bulk_sheet_range)
+      runs = expand_cell_range(
+          os.environ["START_DATE"], os.environ["END_DATE"], os.environ["CLUSTER_ID"],
+      )
+      target_status = {"created_workbook": False, "created_worksheets": 0}
+      if (os.environ["DRY_RUN"].lower() == "false"
+              and os.environ["WRITE_GSHEET"].lower() == "true"):
+          target_status = validate_cell_bulk_sheet_range(
+              os.environ["START_DATE"], os.environ["END_DATE"], os.environ["CLUSTER_ID"],
+              credentials_info=decode_cell_google_credentials(os.environ["GCP_SA_KEY"]),
+          )
+      Kestra.outputs({
+          "clusters": len({run["cluster_id"] for run in runs}),
+          "runs": len(runs),
+          "workbook_created": target_status["created_workbook"],
+          "worksheets_created": target_status["created_worksheets"],
+      })
+
+  - id: preflight_cell_database
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: "{{ vars.cell_reporting_network }}"
+    timeout: PT1M
+    runIf: "{{ inputs.dry_run == false }}"
+    env:
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.finpay_cluster_cell.cell_database import preflight_cell_database
+      from finpay_pipeline.finpay_cluster_cell.settings import database_target
+      from finpay_pipeline.finpay_cluster_cell.cell_observability import observed
+
+      preflight_cell_database = observed("database_preflight")(preflight_cell_database)
+      target = database_target()
+      Kestra.outputs(preflight_cell_database(
+          target, {target}, password=os.environ["FINPAY_DB_PASSWORD"],
+      ))
+
+  - id: acquire_cell_bulk
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-digipos-cell-scraper:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: host
+    timeout: PT24H
+    env:
+      DIGIPOS_PASSWORD: "{{ secret('DIGIPOS_PASSWORD') }}"
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+      SCRAPE_WORKERS: "{{ inputs.scrape_workers }}"
+    outputFiles:
+      - cell_bulk_sources_v1.zip
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.finpay_cluster_cell.bulk_acquisition import acquire_cell_range
+
+      try:
+          result = acquire_cell_range(
+              os.environ["START_DATE"], os.environ["END_DATE"],
+              os.environ["CLUSTER_ID"], os.environ["DIGIPOS_PASSWORD"], os.getcwd(),
+               workers=int(os.environ["SCRAPE_WORKERS"]), max_attempts=3,
+               cache_dir=os.environ.get("FINPAY_BULK_CACHE_DIR"),
+          )
+      except Exception as exc:
+          raise RuntimeError("Cell bulk acquisition failed: " + type(exc).__name__) from None
+      Kestra.outputs({key: result[key] for key in (
+          "start_date", "end_date", "clusters", "cohorts", "cells",
+           "workers", "source_bundle_sha256", "elapsed_seconds",
+      )})
+
+  - id: preprocess_cell_bulk
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: "{{ vars.cell_reporting_network }}"
+    timeout: PT6H
+    inputFiles:
+      cell_bulk_sources_v1.zip: "{{ outputs.acquire_cell_bulk.outputFiles['cell_bulk_sources_v1.zip'] }}"
+    env:
+      SOURCE_BUNDLE_SHA256: "{{ outputs.acquire_cell_bulk.vars.source_bundle_sha256 }}"
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+    outputFiles:
+      - cell_bulk_prepared_v1.zip
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.finpay_cluster_cell.bulk_pipeline import preprocess_cell_range
+
+      try:
+          result = preprocess_cell_range(
+              "cell_bulk_sources_v1.zip", os.environ["SOURCE_BUNDLE_SHA256"],
+              os.environ["START_DATE"], os.environ["END_DATE"],
+              os.environ["CLUSTER_ID"],
+          )
+      except Exception as exc:
+          raise RuntimeError("Cell bulk preprocessing failed: " + type(exc).__name__) from None
+      Kestra.outputs(result)
+
+  - id: persist_cell_bulk
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: "{{ vars.cell_reporting_network }}"
+    timeout: PT6H
+    retry:
+      type: exponential
+      interval: PT15S
+      maxInterval: PT60S
+      maxAttempts: 3
+    runIf: "{{ inputs.dry_run == false }}"
+    inputFiles:
+      cell_bulk_prepared_v1.zip: "{{ outputs.preprocess_cell_bulk.outputFiles['cell_bulk_prepared_v1.zip'] }}"
+    env:
+      PREPARED_BUNDLE_SHA256: "{{ outputs.preprocess_cell_bulk.vars.prepared_bundle_sha256 }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.finpay_cluster_cell.cell_database import safe_cell_database_error
+      from finpay_pipeline.finpay_cluster_cell.bulk_pipeline import persist_cell_range
+
+      try:
+          result = persist_cell_range(
+              "cell_bulk_prepared_v1.zip", os.environ["PREPARED_BUNDLE_SHA256"],
+              database_password=os.environ["FINPAY_DB_PASSWORD"],
+          )
+      except Exception as exc:
+          raise RuntimeError(
+              "Cell bulk database persistence failed: " + safe_cell_database_error(exc)
+          ) from None
+      Kestra.outputs(result)
+
+  - id: publish_cell_bulk
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: "{{ vars.cell_reporting_network }}"
+    timeout: PT6H
+    retry:
+      type: exponential
+      interval: PT15S
+      maxInterval: PT60S
+      maxAttempts: 3
+    runIf: "{{ inputs.dry_run == false and inputs.write_gsheet }}"
+    env:
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+      FINPAY_DB_HOST: "{{ secret('FINPAY_TXN_DB_HOST') }}"
+      FINPAY_DB_PORT: "{{ secret('FINPAY_TXN_DB_PORT') }}"
+      FINPAY_DB_NAME: "{{ secret('FINPAY_TXN_DB_NAME') }}"
+      FINPAY_DB_USER: "{{ secret('FINPAY_TXN_DB_USER') }}"
+      FINPAY_DB_PASSWORD: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
+      GCP_SA_KEY: "{{ secret('GCP_SA_KEY') }}"
+      CELL_FORMAT_SPREADSHEET_ID: "{{ vars.cell_spreadsheet_id }}"
+      CELL_FORMAT_SPREADSHEET_NAME: "{{ vars.cell_spreadsheet_name }}"
+      CELL_FORMAT_WRITER_EMAIL: "{{ secret('FINPAY_CELL_WRITER_EMAIL') }}"
+      CELL_FORMAT_FINANCE_EMAILS: "{{ secret('FINPAY_CELL_FINANCE_EMAILS') }}"
+      CELL_FORMAT_WORKSHEET_IDS: "{{ vars.cell_worksheet_ids_json }}"
+    script: |
+      import json
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.finpay_cluster_cell.cell_workflow import decode_cell_google_credentials
+      from finpay_pipeline.finpay_cluster_cell.cell_publication import safe_cell_sheet_error
+      from finpay_pipeline.finpay_cluster_cell.bulk_pipeline import publish_cell_range
+
+      try:
+          result = publish_cell_range(
+              os.environ["START_DATE"], os.environ["END_DATE"], os.environ["CLUSTER_ID"],
+              database_password=os.environ["FINPAY_DB_PASSWORD"],
+              credentials_info=decode_cell_google_credentials(os.environ["GCP_SA_KEY"]),
+          )
+      except Exception as exc:
+          raise RuntimeError("Cell bulk Sheet publication failed: " + json.dumps(safe_cell_sheet_error(exc), sort_keys=True)) from None
+      Kestra.outputs(result)
+
+afterExecution:
+  - id: notify_cell_bulk_result_telegram
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-cell-reporting:2.0
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: "{{ vars.cell_reporting_network }}"
+    timeout: PT2M
+    runIf: "{{ inputs.dry_run == false and inputs.send_telegram }}"
+    env:
+      TELEGRAM_BOT_TOKEN: "{{ secret('TELEGRAM_BOT_TOKEN') }}"
+      TELEGRAM_CHAT_ID: "{{ secret('TELEGRAM_CHAT_ID') }}"
+      EXECUTION_STATE: "{{ execution.state }}"
+      EXECUTION_ID: "{{ execution.id }}"
+      FLOW_ID: "{{ flow.namespace }}.{{ flow.id }}"
+      CLUSTER_ID: "{{ inputs.cluster_id }}"
+      START_DATE: "{{ inputs.start_date }}"
+      END_DATE: "{{ inputs.end_date }}"
+      WRITE_GSHEET: "{{ inputs.write_gsheet }}"
+      SUMMARY_JSON: "{{ outputs.preprocess_cell_bulk.vars.notification_summary ?? '{}' }}"
+    script: |
+      import os
+      from kestra import Kestra
+      from finpay_pipeline.finpay_cluster_cell.cell_notifications import notify_from_environment
+      from finpay_pipeline.finpay_cluster_cell.cell_observability import observed
+
+      notify = observed("telegram")(notify_from_environment)
+      Kestra.outputs(notify(os.environ))

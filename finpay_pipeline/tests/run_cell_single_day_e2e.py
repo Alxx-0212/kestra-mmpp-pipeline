@@ -276,9 +276,9 @@ def prepare() -> None:
 
 
 def source_hash(root: Path, variant: str) -> tuple[str, int]:
-    patterns = ["*.py", "cell_format/**/*.py", "cell_format/migrations/**/*"]
+    patterns = ["*.py", "finpay_cluster_cell/**/*.py", "finpay_cluster_cell/migrations/**/*"]
     if variant == "cell-reporting":
-        patterns.append("legacy/**/*")
+        patterns.append("finpay_cluster/**/*")
     source_files = {path.relative_to(root).as_posix(): path for pattern in patterns for path in root.glob(pattern)
                     if path.is_file() and "__pycache__" not in path.parts}
     return digest({name: sha256_bytes(path.read_bytes()) for name, path in sorted(source_files.items())}), len(source_files)
@@ -307,7 +307,7 @@ def json_request(session, method: str, url: str, *, params=None, json_body=None,
 
 
 def google_credentials():
-    from finpay_pipeline import decode_cell_google_credentials
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import decode_cell_google_credentials
 
     value = os.environ.get("E2E_GCP_SA_KEY_B64", "")
     if not value:
@@ -316,7 +316,7 @@ def google_credentials():
 
 
 def sheet_client():
-    from finpay_pipeline.cell_format.pipeline import make_cell_sheet_client
+    from finpay_pipeline.finpay_cluster_cell.pipeline import make_cell_sheet_client
 
     return make_cell_sheet_client(google_credentials())
 
@@ -402,8 +402,8 @@ def permission_list(metadata: dict) -> list[dict]:
 
 
 def all_cluster_protection_audit(metadata: dict) -> dict:
-    from finpay_pipeline.cell_format.settings import CELL_ROSTER, cell_worksheet_title
-    from finpay_pipeline.cell_publication_v2 import CLUSTER_ALIASES, ROLES, MANAGED_PREFIX, GUARD_PREFIX
+    from finpay_pipeline.finpay_cluster_cell.settings import CELL_ROSTER, cell_worksheet_title
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import CLUSTER_ALIASES, ROLES, MANAGED_PREFIX, GUARD_PREFIX
 
     by_title: dict[str, list[dict]] = {}
     for sheet in metadata.get("sheets", []):
@@ -443,7 +443,7 @@ def all_cluster_protection_audit(metadata: dict) -> dict:
 
 
 def target_reset_preconditions(tabs: dict[str, dict]) -> dict:
-    from finpay_pipeline.cell_publication import GUARD_PREFIX, _marker_entries
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import GUARD_PREFIX, _marker_entries
 
     marker_statuses, refresh_guard_counts, note_state_codes, issues = {}, {}, {}, []
     for role, sheet in tabs.items():
@@ -506,8 +506,8 @@ def inspect_and_backup() -> None:
              can_edit=drive.get("capabilities", {}).get("canEdit"))
         raise Blocked("approved_workbook_identity_mismatch")
     permissions = permission_list(drive)
-    from finpay_pipeline.cell_format.settings import cell_worksheet_title
-    from finpay_pipeline.cell_publication_v2 import ROLES
+    from finpay_pipeline.finpay_cluster_cell.settings import cell_worksheet_title
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import ROLES
 
     metadata = workbook_metadata(client)
     if metadata.get("spreadsheetId") != WORKBOOK_ID or metadata.get("properties", {}).get("title") != WORKBOOK_TITLE:
@@ -625,26 +625,46 @@ def add_profile_prefix(flow: str, profile: dict) -> str:
     if set(roles) != {"summary", "invoice", "unusual", "reversal"} or len(set(roles.values())) != 4:
         raise Blocked("private_target_profile_invalid")
     assignment = "\n".join((
-        "       from finpay_pipeline.cell_format import settings as _e2e_settings",
+        "       from finpay_pipeline.finpay_cluster_cell import settings as _e2e_settings",
         f"       _e2e_settings.CELL_FORMAT_SPREADSHEET_ID = {json.dumps(WORKBOOK_ID)}",
         f"       _e2e_settings.CELL_FORMAT_WRITER_EMAIL = {json.dumps(profile['writer_email'])}",
         f"       _e2e_settings.CELL_FORMAT_FINANCE_EMAILS = {json.dumps(profile['finance_emails'])}",
         f"       _e2e_settings.CELL_FORMAT_WORKSHEET_IDS = {json.dumps({ACCOUNT: roles}, sort_keys=True)}",
     ))
     substitutions = (
-        ("id: finpay_cell_day_v1\n", f"id: {FLOW_ID}\n"),
-        ("namespace: finance.finpay\n", f"namespace: {NAMESPACE}\n"),
-        ("containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9", f"containerImage: {FLOW_IMAGE}"),
-        ("containerImage: finpay-digipos-cell-scraper:2.0", f"containerImage: {SCRAPER_IMAGE}"),
-        ("script: |\n       import os\n       from finpay_pipeline.cell_format import validate_sheet_range",
-         "script: |\n" + assignment + "\n       import os\n       from finpay_pipeline.cell_format import validate_sheet_range"),
-        ("script: |\n       import os\n       from kestra import Kestra\n       from finpay_pipeline import decode_cell_google_credentials",
-         "script: |\n" + assignment + "\n       import os\n       from kestra import Kestra\n       from finpay_pipeline import decode_cell_google_credentials"),
+        ("id: finpay_cell_day_v1\n", f"id: {FLOW_ID}\n", 1),
+        ("namespace: finance.finpay\n", f"namespace: {NAMESPACE}\n", 1),
+        (
+            "containerImage: finpay-cell-reporting:dev-mandiri-input-20261129-r9",
+            f"containerImage: {FLOW_IMAGE}",
+            7,
+        ),
+        (
+            "containerImage: finpay-digipos-cell-scraper:dev-linkaja-cell-20261126",
+            f"containerImage: {SCRAPER_IMAGE}",
+            1,
+        ),
+        (
+            "script: |\n      import os\n      from kestra import Kestra\n"
+            "      from finpay_pipeline.finpay_cluster_cell.cell_workflow import decode_cell_google_credentials\n"
+            "      from finpay_pipeline.finpay_cluster_cell import validate_sheet_range",
+            "script: |\n" + assignment + "\n      import os\n      from kestra import Kestra\n"
+            "      from finpay_pipeline.finpay_cluster_cell.cell_workflow import decode_cell_google_credentials\n"
+            "      from finpay_pipeline.finpay_cluster_cell import validate_sheet_range",
+            1,
+        ),
+        (
+            "script: |\n      import json\n      import os\n      from kestra import Kestra\n"
+            "      from finpay_pipeline.finpay_cluster_cell.cell_workflow import decode_cell_google_credentials",
+            "script: |\n" + assignment + "\n      import json\n      import os\n      from kestra import Kestra\n"
+            "      from finpay_pipeline.finpay_cluster_cell.cell_workflow import decode_cell_google_credentials",
+            1,
+        ),
     )
-    for old, new in substitutions:
-        if flow.count(old) != 1:
+    for old, new, expected_count in substitutions:
+        if flow.count(old) != expected_count:
             raise Blocked("source_flow_contract_changed")
-        flow = flow.replace(old, new, 1)
+        flow = flow.replace(old, new)
     if flow.count(f"containerImage: {FLOW_IMAGE}") != 7 or flow.count(f"containerImage: {SCRAPER_IMAGE}") != 1:
         raise Blocked("isolated_flow_image_profile_invalid")
     if ("triggers:" in flow or "namespace: finance.finpay\n" in flow
@@ -657,7 +677,7 @@ def register_flow() -> None:
     root = evidence_root()
     state = load_state(root)
     require_state(state, "DATABASE_READY")
-    source = Path(os.environ["E2E_SOURCE_ROOT"]) / "finpay_pipeline/cell_format/workflows/finpay_cell_day_v1.yml"
+    source = Path(os.environ["E2E_SOURCE_ROOT"]) / "finpay_pipeline/finpay_cluster_cell/workflows/finpay_cell_day_v1.yml"
     if source.is_symlink() or not source.is_file():
         raise Blocked("native_day_flow_source_missing")
     baseline = read_json(root / "workbook-backup.json")
@@ -748,7 +768,7 @@ def create_database() -> None:
             raise Blocked("test_database_creation_uncertain") from None
         state["postgres_system_identifier"] = str(identity[3])
 
-    from finpay_pipeline.cell_database import CELL_MIGRATION
+    from finpay_pipeline.finpay_cluster_cell.cell_database import CELL_MIGRATION
 
     migration = CELL_MIGRATION.read_text(encoding="utf-8")
     table_names = sorted(set(re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-zA-Z_][a-zA-Z0-9_]*)",
@@ -888,7 +908,7 @@ def reset_approved_tabs() -> None:
         raise Blocked("target_publication_state_requires_reconciliation")
     if digest(reset_audit) != digest(state.get("reset_preconditions")):
         raise Blocked("target_reset_preconditions_changed_after_backup")
-    from finpay_pipeline.cell_publication_v2 import ROLES
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import ROLES
 
     target_ids = set(int(value) for value in baseline["target_ids"].values())
     if len(target_ids) != 4 or target_ids != {int(item["properties"]["sheetId"])
@@ -1147,7 +1167,7 @@ def grid_rows(sheet: dict) -> list[list[dict]]:
 
 def verify_protections(sheet: dict, role: str, matrix: dict, sheet_id: int,
                        writer_email: str, finance_emails: list[str], owners: list[str]) -> dict:
-    from finpay_pipeline.cell_publication_v2 import MANAGED_PREFIX, GUARD_PREFIX
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import MANAGED_PREFIX, GUARD_PREFIX
 
     protections = sheet.get("protectedRanges", [])
     computed = [item for item in protections if item.get("description") == MANAGED_PREFIX + "COMPUTED"]
@@ -1198,7 +1218,7 @@ def verify_protections(sheet: dict, role: str, matrix: dict, sheet_id: int,
 def verify_sheet_values(client, metadata: dict, state: dict, database_snapshot: dict,
                          profile: dict, owners: list[str], publication_epoch: int,
                          publication_fingerprint: str, expected_bank_columns: dict | None = None) -> dict:
-    from finpay_pipeline.cell_publication import _verify_marker
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import _verify_marker
 
     target_ids = {int(value) for value in state["target_ids"].values()}
     by_id = {int(item["properties"]["sheetId"]): item for item in metadata.get("sheets", [])}
@@ -1286,7 +1306,7 @@ def verify_sheet_values(client, metadata: dict, state: dict, database_snapshot: 
 
 def verify_database() -> tuple[dict, dict]:
     import psycopg
-    from finpay_pipeline.cell_contracts import fingerprint
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
 
     host, port = os.environ["E2E_PG_HOST"], int(os.environ["E2E_PG_PORT"])
     admin_user, admin_password = os.environ["E2E_PG_ADMIN_USER"], os.environ["E2E_PG_ADMIN_PASSWORD"]
@@ -1299,7 +1319,7 @@ def verify_database() -> tuple[dict, dict]:
     state = load_state(evidence_root())
     if server_id != state.get("postgres_system_identifier"):
         raise Blocked("postgres_cluster_identity_changed")
-    from finpay_pipeline.cell_database import CELL_MIGRATION
+    from finpay_pipeline.finpay_cluster_cell.cell_database import CELL_MIGRATION
     table_names = sorted(set(re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-zA-Z_][a-zA-Z0-9_]*)",
                                        CELL_MIGRATION.read_text(encoding="utf-8"), re.IGNORECASE)))
     with psycopg.connect(host=host, port=port, dbname=db_name, user=role_user,

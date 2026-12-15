@@ -9,16 +9,16 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from finpay_pipeline.cell_contracts import (
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import (
     CellIdentity, configured_cells, fingerprint,
     roster_fingerprint, validate_complete_manifest,
 )
-from finpay_pipeline.cell_progress import Progress
-from finpay_pipeline.digipos_cells import (
+from finpay_pipeline.finpay_cluster_cell.cell_progress import Progress
+from finpay_pipeline.finpay_cluster_cell.digipos_cells import (
     _download_cell, _exchange, _request_fields, _resume_entry, cell_row_to_cells,
     scrape_cell_roster, validate_cell_payload,
 )
-from finpay_pipeline.digipos_scraper import (
+from finpay_pipeline.finpay_cluster_cell.digipos_scraper import (
     _datatables_row_to_cells, _read_xlsx_rows, _write_xhr_export,
 )
 
@@ -172,12 +172,12 @@ class CellAcquisitionTests(unittest.TestCase):
 
         response = ({"statusCode": "00", "data": [row]}, {"draw": "1"})
         with TemporaryDirectory() as directory, \
-                patch("finpay_pipeline.digipos_cells.Progress", side_effect=capture_progress), \
-                patch("finpay_pipeline.digipos_cells._exchange", return_value=response), \
-                patch("finpay_pipeline.digipos_cells._set_search_filters"), \
-                patch("finpay_pipeline.digipos_cells._write_xhr_export", side_effect=write_xlsx), \
-                patch("finpay_pipeline.digipos_cells._read_xlsx_rows", return_value=[]), \
-                patch("finpay_pipeline.digipos_cells.validate_export_rows"):
+                patch("finpay_pipeline.finpay_cluster_cell.digipos_cells.Progress", side_effect=capture_progress), \
+                patch("finpay_pipeline.finpay_cluster_cell.digipos_cells._exchange", return_value=response), \
+                patch("finpay_pipeline.finpay_cluster_cell.digipos_cells._set_search_filters"), \
+                patch("finpay_pipeline.finpay_cluster_cell.digipos_cells._write_xhr_export", side_effect=write_xlsx), \
+                patch("finpay_pipeline.finpay_cluster_cell.digipos_cells._read_xlsx_rows", return_value=[]), \
+                patch("finpay_pipeline.finpay_cluster_cell.digipos_cells.validate_export_rows"):
             entry = _download_cell(
                 browser, identity, self.day, "synthetic-secret", Path(directory), False,
                 sorted(cell.parentcode for cell in self.cells),
@@ -247,14 +247,14 @@ class CellAcquisitionTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.dict(
             sys.modules, {"playwright.sync_api": fake_module, "playwright": SimpleNamespace()}
         ):
-            with patch("finpay_pipeline.digipos_cells.Progress", side_effect=capture_progress), \
-                    patch("finpay_pipeline.digipos_cells._download_cell", side_effect=download):
+            with patch("finpay_pipeline.finpay_cluster_cell.digipos_cells.Progress", side_effect=capture_progress), \
+                    patch("finpay_pipeline.finpay_cluster_cell.digipos_cells._download_cell", side_effect=download):
                 with self.assertRaises(RuntimeError):
                     scrape_cell_roster(self.day, "synthetic-only", self.roster, directory, max_attempts=2)
             state = json.loads((Path(directory) / self.day / "cell_acquisition_state.json").read_text())
             self.assertEqual([row["cell_code"] for row in state["cells"]], ["412111"])
             self.assertEqual(attempts, ["412111", "412112", "412112"])
-            with patch("finpay_pipeline.digipos_cells._download_cell",
+            with patch("finpay_pipeline.finpay_cluster_cell.digipos_cells._download_cell",
                        side_effect=lambda browser, identity, *args: self.empty_entry(identity)) as mocked:
                 manifest = scrape_cell_roster(self.day, "synthetic-only", self.roster, directory)
             self.assertEqual(mocked.call_count, 1)
@@ -283,7 +283,7 @@ class CellAcquisitionTests(unittest.TestCase):
                     source_sha256=hashlib.sha256(b"not an XLSX").hexdigest(),
                 )
                 (root / "cell_acquisition_state.json").write_text(json.dumps(old))
-                with patch("finpay_pipeline.digipos_cells._download_cell",
+                with patch("finpay_pipeline.finpay_cluster_cell.digipos_cells._download_cell",
                            side_effect=lambda browser, identity, *args: self.empty_entry(identity)) as downloaded:
                     result = scrape_cell_roster(self.day, "synthetic-only", self.roster, directory)
                 self.assertEqual(downloaded.call_count, 1)

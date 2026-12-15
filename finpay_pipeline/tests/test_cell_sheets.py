@@ -6,10 +6,10 @@ from tempfile import TemporaryDirectory
 
 from openpyxl import load_workbook
 
-from finpay_pipeline.cell_design import dummy_cluster_report
-from finpay_pipeline.cell_calculation import build_cluster_report
+from finpay_pipeline.finpay_cluster_cell.cell_design import dummy_cluster_report
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import build_cluster_report
 from finpay_pipeline.tests import test_cell_calculation as fixtures
-from finpay_pipeline.cell_sheets import (
+from finpay_pipeline.finpay_cluster_cell.cell_sheets import (
     column_letter, render_cell_matrix as current_matrix, write_cell_design_workbook,
 )
 
@@ -111,7 +111,7 @@ class CellSheetDesignTests(unittest.TestCase):
         self.assertEqual(len(pending_input), 1)
 
     def test_only_per_cell_cash_mandiri_debet_cells_are_finance_editable(self):
-        from finpay_pipeline.cell_publication import (
+        from finpay_pipeline.finpay_cluster_cell.cell_publication import (
             MANAGED_PREFIX, CellSheetTarget, _protection_requests,
         )
 
@@ -284,7 +284,7 @@ class CellSheetDesignTests(unittest.TestCase):
 
 class CompactSheetDesignTests(unittest.TestCase):
     def test_capacity_only_grows_and_keeps_a_scroll_buffer(self):
-        from finpay_pipeline.cell_sheets import cell_grid_capacity
+        from finpay_pipeline.finpay_cluster_cell.cell_sheets import cell_grid_capacity
         self.assertEqual(cell_grid_capacity(99, 14, {"rowCount": 200, "columnCount": 14}),
                          {"rowCount": 200, "columnCount": 100})
         self.assertEqual(cell_grid_capacity(1200, 18, {"rowCount": 1000, "columnCount": 120}),
@@ -336,7 +336,7 @@ class CompactSheetDesignTests(unittest.TestCase):
             book.close()
 
     def test_reference_section_borders_and_description_padding(self):
-        from finpay_pipeline.cell_publication import CellSheetTarget, _format_requests
+        from finpay_pipeline.finpay_cluster_cell.cell_publication import CellSheetTarget, _format_requests
         report = dummy_cluster_report("412110_B", ("412111", "412112"))
         matrix = current_matrix(report, dummy=True)
         target = CellSheetTarget("dummy", 7, "writer@example.test", ("writer@example.test",))
@@ -386,7 +386,7 @@ class CompactSheetDesignTests(unittest.TestCase):
                 book.close()
 
     def test_dummy_generator_explicit_v4_keeps_full_cell_count(self):
-        from finpay_pipeline.cell_design import generate_dummy_cell_design
+        from finpay_pipeline.finpay_cluster_cell.cell_design import generate_dummy_cell_design
         with TemporaryDirectory() as directory:
             result = generate_dummy_cell_design(directory, presentation_version=4)
             self.assertEqual((result["clusters"], result["cells"]), (8, 18))

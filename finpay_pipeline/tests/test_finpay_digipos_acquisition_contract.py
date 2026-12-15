@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-LEGACY_WORKFLOW_DIR = REPOSITORY_ROOT / "finpay_pipeline" / "legacy" / "workflows"
+LEGACY_WORKFLOW_DIR = REPOSITORY_ROOT / "finpay_pipeline" / "finpay_cluster" / "workflows"
 FLOW_PATH = LEGACY_WORKFLOW_DIR / "finpay_digipos_acquisition.yml"
 DAILY_FLOW_PATH = LEGACY_WORKFLOW_DIR / "finpay_pipeline.yml"
 

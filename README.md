@@ -9,7 +9,7 @@ under its owning directory.
 
 | Project | Workflow(s) | Guide |
 |---|---|---|
-| FinPay reporting | Cell: `finance.finpay.finpay_cell_day_v1`, `finpay_cell_range_v1`, `finpay_cell_bulk_v1`; legacy: `finpay_digipos_acquisition_v1`, `finpay_daily_pipeline_v5`, `finpay_monthly_materialization_v1` | [`finpay_pipeline/README.md`](finpay_pipeline/README.md) |
+| FinPay reporting | Cell: `finance.finpay.finpay_cell_day_v1`, `finpay_cell_range_v1`, `finpay_cell_bulk_v1`; legacy: `finpay_digipos_acquisition_v1`, `finance.finpay.finpay_daily_pipeline_v5`, `finpay_monthly_materialization_v1` | [`finpay_pipeline/README.md`](finpay_pipeline/README.md) |
 | FinPay Top-Up | `finance.finpay.finpay_topup_pipeline_v1` | [`finpay_topup_pipeline/README.md`](finpay_topup_pipeline/README.md) |
 | Telegram | Bot interface for FinPay | [`services/telegram_bot/README.md`](services/telegram_bot/README.md) |
 | LinkAja | `finance.linkaja.linkaja_fee_pipeline_v1`, `finance.linkaja.linkaja_monthly_materialization_v1` | [`linkaja_fee_pipeline/README.md`](linkaja_fee_pipeline/README.md) |
@@ -49,7 +49,8 @@ historical prototype documentation; the optional Superset profile is read-only.
 
 ## Workflow Boundary
 
-- FinPay reporting separates cell-format code, workflows, migrations, and documentation under `finpay_pipeline/cell_format/` from the v5 path under `finpay_pipeline/legacy/`. Their financial helpers and Sheet writers are independently owned copies; root Python facades preserve existing public imports.
+- FinPay reporting separates cell-format code, workflows, migrations, and documentation under `finpay_pipeline/finpay_cluster_cell/` from the v5 path under `finpay_pipeline/finpay_cluster/`. Their financial helpers and Sheet writers are independently owned copies. The former cell root-module paths and the old `finpay_pipeline.cell_format` and `finpay_pipeline.legacy` package paths are retired; see the [FinPay guide](finpay_pipeline/README.md).
+- The excluded Grist prototype still references the former FinPay package paths and Docker COPY locations. Its next build or import against this layout requires a separate Grist migration.
 - Cell range processing persists selected cell/date cohorts before a separate publish pass. The day and bulk entry points also support database-only processing; Sheet publication reads persisted facts without a saved publication state.
 - Legacy acquisition `finpay_digipos_acquisition_v1` scrapes DigiPOS and calls `finpay_daily_pipeline_v5`. The v5 flow accepts `csv_file` and `dry_run`, has no Kestra trigger or schedule of its own, and remains callable through the manual/API path, including the legacy Hermes integration. The acquisition parent's 05:00 Asia/Makassar schedule is disabled until production cutover.
 - FinPay Top-Up owns checkpoint-driven extraction, staging, hash deduplication, CMS verification, review, manual adjustments, and Excel-ready reporting.
@@ -62,10 +63,11 @@ historical prototype documentation; the optional Superset profile is read-only.
 
 Run from the repository root so Docker `COPY` paths stay stable:
 
-The FinPay, LinkAja, Top-Up, and Telegram runtime Dockerfiles use builder/runtime
-multi-stage builds. The DigiPOS scraper image intentionally extends the pinned
-Playwright browser image so Chromium is bundled in the task runtime and does not
-download at execution time.
+The FinPay base, LinkAja, Top-Up, and Telegram runtime Dockerfiles use
+builder/runtime multi-stage builds. FinPay images share
+`finpay_pipeline/requirements.txt` for Python dependencies. FinPay scraper images
+extend the matching pinned Playwright browser image so Chromium is bundled in the
+task runtime and does not download at execution time.
 
 ```bash
 docker build -f finpay_pipeline/Dockerfile -t finpay-pipeline:3.11 .
@@ -81,8 +83,8 @@ flow definitions only; it does not build or publish task images.
 Build Top-Up/Telegram images only when enabling the `finpay-topup` profile.
 
 The Compose `finpay-reporting-flow-deploy` one-shot synchronizes FinPay YAMLs
-from `finpay_pipeline/cell_format/workflows/` and
-`finpay_pipeline/legacy/workflows/`, plus LinkAja YAMLs from its package. Run it
+from `finpay_pipeline/finpay_cluster_cell/workflows/` and
+`finpay_pipeline/finpay_cluster/workflows/`, plus LinkAja YAMLs from its package. Run it
 explicitly after the core stack is healthy; Top-Up flow deployment is profile-gated
 and excluded. Flow registration itself is not a manual execution, but an enabled
 schedule can start executions later: review and authorize trigger state before

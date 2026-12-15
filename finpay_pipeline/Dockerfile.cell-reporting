@@ -3,8 +3,39 @@ FROM ${FINPAY_BASE_IMAGE}
 
 WORKDIR /app
 ENV PYTHONPATH=/app
-COPY finpay_pipeline/*.py ./finpay_pipeline/
-COPY finpay_pipeline/legacy ./finpay_pipeline/legacy
-COPY finpay_pipeline/cell_format ./finpay_pipeline/cell_format
+# A previously built base image can still contain retired package-root files.
+RUN rm -rf /app/finpay_pipeline/__init__.py \
+    /app/finpay_pipeline/cell_format \
+    /app/finpay_pipeline/legacy \
+    /app/finpay_pipeline/cell_calculation.py \
+    /app/finpay_pipeline/cell_contracts.py \
+    /app/finpay_pipeline/cell_database.py \
+    /app/finpay_pipeline/cell_design.py \
+    /app/finpay_pipeline/cell_detail_sheets.py \
+    /app/finpay_pipeline/cell_invoice_sheets.py \
+    /app/finpay_pipeline/cell_notifications.py \
+    /app/finpay_pipeline/cell_observability.py \
+    /app/finpay_pipeline/cell_progress.py \
+    /app/finpay_pipeline/cell_publication.py \
+    /app/finpay_pipeline/cell_publication_v2.py \
+    /app/finpay_pipeline/cell_sheets.py \
+    /app/finpay_pipeline/cell_workflow.py \
+    /app/finpay_pipeline/digipos_cells.py \
+    /app/finpay_pipeline/classification.py \
+    /app/finpay_pipeline/database.py \
+    /app/finpay_pipeline/dedup.py \
+    /app/finpay_pipeline/detail_exports.py \
+    /app/finpay_pipeline/digipos_scraper.py \
+    /app/finpay_pipeline/integrity.py \
+    /app/finpay_pipeline/loading.py \
+    /app/finpay_pipeline/monthly.py \
+    /app/finpay_pipeline/sheets_common.py \
+    /app/finpay_pipeline/summary_sheets.py \
+    /app/finpay_pipeline/unusual_sheets.py \
+    /app/finpay_pipeline/summary.py \
+    /app/finpay_pipeline/pipeline.py \
+    /app/finpay_pipeline/pipeline_refactored.py
+COPY finpay_pipeline/finpay_cluster ./finpay_pipeline/finpay_cluster
+COPY finpay_pipeline/finpay_cluster_cell ./finpay_pipeline/finpay_cluster_cell
 
-CMD ["python", "-c", "from finpay_pipeline import run_cell_reporting_v2; print('finpay-cell-reporting v2 ready')"]
+CMD ["python", "-c", "from finpay_pipeline.finpay_cluster_cell.cell_workflow import run_cell_reporting_v2; print('finpay-cell-reporting v2 ready')"]

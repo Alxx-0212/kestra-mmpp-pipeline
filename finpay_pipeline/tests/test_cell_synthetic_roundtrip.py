@@ -14,14 +14,14 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
-from finpay_pipeline.cell_format import persist_cell_day, preprocess_cell_day, publish_cell_sheets
-from finpay_pipeline.cell_format.cell_database import CELL_MIGRATION, CellDatabaseTarget
-from finpay_pipeline.cell_format.cell_invoice_sheets import (
+from finpay_pipeline.finpay_cluster_cell import persist_cell_day, preprocess_cell_day, publish_cell_sheets
+from finpay_pipeline.finpay_cluster_cell.cell_database import CELL_MIGRATION, CellDatabaseTarget
+from finpay_pipeline.finpay_cluster_cell.cell_invoice_sheets import (
     LINKAJA_SHEET_NAME, linkaja_cell_header_values,
 )
-from finpay_pipeline.cell_format.cell_publication import CellWorksheetTarget
-from finpay_pipeline.cell_format.cell_publication_v2 import ROLES, cell_worksheet_title
-from finpay_pipeline.cell_format.settings import (
+from finpay_pipeline.finpay_cluster_cell.cell_publication import CellWorksheetTarget
+from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import ROLES, cell_worksheet_title
+from finpay_pipeline.finpay_cluster_cell.settings import (
     CELL_FORMAT_NAMING_SCHEME, account_settings,
 )
 from finpay_pipeline.tests.test_cell_date_writer import FakeSpreadsheet

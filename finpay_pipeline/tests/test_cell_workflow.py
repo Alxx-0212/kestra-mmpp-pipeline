@@ -13,11 +13,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
-import finpay_pipeline
-from finpay_pipeline.cell_contracts import OBSERVED_CELL_ROSTER, configured_cells, fingerprint, roster_fingerprint
-from finpay_pipeline.cell_calculation import CellReportConfig, calculate_cell_day
-from finpay_pipeline.cell_workflow import _bounded_bytes, acquire_cell_bundle, read_cell_configuration, run_cell_reporting
-from finpay_pipeline.digipos_scraper import _write_xhr_export
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import OBSERVED_CELL_ROSTER, configured_cells, fingerprint, roster_fingerprint
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import CellReportConfig, calculate_cell_day
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import _bounded_bytes, acquire_cell_bundle, read_cell_configuration, run_cell_reporting
+from finpay_pipeline.finpay_cluster_cell.digipos_scraper import _write_xhr_export
 
 
 class FakeStore:
@@ -93,6 +92,14 @@ class CellWorkflowTests(unittest.TestCase):
         return run_cell_reporting(str(bundle), str(config), hashlib.sha256(config.read_bytes()).hexdigest(),
                                   hashlib.sha256(bundle.read_bytes()).hexdigest(),
                                   output_dir=config.parent / "outputs", **kwargs)
+
+    def test_projects_own_entrypoints_without_root_pipeline_wrappers(self):
+        package = Path(__file__).resolve().parents[1]
+        self.assertTrue((package / "finpay_cluster" / "__main__.py").is_file())
+        self.assertTrue((package / "finpay_cluster_cell" / "__main__.py").is_file())
+        self.assertTrue((package / "finpay_cluster_cell" / "pipeline.py").is_file())
+        self.assertFalse((package / "pipeline.py").exists())
+        self.assertFalse((package / "pipeline_refactored.py").exists())
 
     def test_all_eight_accounts_eighteen_cells_dry_run_has_no_live_factories(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -220,7 +227,7 @@ class CellWorkflowTests(unittest.TestCase):
     def test_acquisition_also_requires_deployment_pin_before_source_calls(self):
         with tempfile.TemporaryDirectory() as directory:
             _, config, _ = synthetic_bundle(directory, {"412110_B": ("412111",)})
-            with patch("finpay_pipeline.cell_workflow.scrape_cell_roster") as scrape:
+            with patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.scrape_cell_roster") as scrape:
                 with self.assertRaisesRegex(ValueError, "deployment-approved"):
                     acquire_cell_bundle("2026-10-13", config, hashlib.sha256(config.read_bytes()).hexdigest(),
                                         directory, password="synthetic")
@@ -247,10 +254,10 @@ class CellWorkflowTests(unittest.TestCase):
                 dated.mkdir()
                 for entry in manifest["cells"]:
                     (Path(directory) / entry["artifact"]).replace(dated / entry["artifact"])
-                with patch("finpay_pipeline.cell_workflow.scrape_cell_roster", return_value=manifest), \
-                        patch("finpay_pipeline.cell_workflow.MAX_CELL_ARTIFACT_BYTES", artifact_limit), \
-                        patch("finpay_pipeline.cell_workflow.MAX_BUNDLE_BYTES", bundle_limit), \
-                        patch("finpay_pipeline.cell_workflow.sha256_file_bounded") as hashed:
+                with patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.scrape_cell_roster", return_value=manifest), \
+                        patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.MAX_CELL_ARTIFACT_BYTES", artifact_limit), \
+                        patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.MAX_BUNDLE_BYTES", bundle_limit), \
+                        patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.sha256_file_bounded") as hashed:
                     with self.assertRaisesRegex(ValueError, "acquisition size limit"):
                         acquire_cell_bundle("2026-10-13", config, hashlib.sha256(config.read_bytes()).hexdigest(),
                                             directory, password="synthetic", approved_configuration_sha256=hashlib.sha256(config.read_bytes()).hexdigest())
@@ -280,7 +287,7 @@ class CellWorkflowTests(unittest.TestCase):
 
     def test_new_flows_keep_public_imports_scripts_and_no_notifications(self):
         directory = Path(__file__).resolve().parents[1]
-        workflow_directory = directory / "cell_format" / "workflows"
+        workflow_directory = directory / "finpay_cluster_cell" / "workflows"
         for filename in ("finpay_digipos_cell_acquisition_v2.yml", "finpay_cell_reporting_v1.yml"):
             text = (workflow_directory / filename).read_text()
             self.assertNotIn("TELEGRAM", text)
@@ -297,8 +304,12 @@ class CellWorkflowTests(unittest.TestCase):
             parsed = ast.parse(textwrap.dedent("\n".join(script)))
             for node in ast.walk(parsed):
                 if isinstance(node, ast.ImportFrom) and node.module == "finpay_pipeline":
-                    for imported in node.names:
-                        self.assertTrue(hasattr(finpay_pipeline, imported.name), imported.name)
+                    self.fail("workflow imports the package root instead of a project subpackage")
+                if isinstance(node, ast.Import):
+                    self.assertFalse(
+                        any(alias.name == "finpay_pipeline" for alias in node.names),
+                        "workflow imports the package root instead of a project subpackage",
+                    )
             self.assertIn("except Exception as exc", text)
         acquisition = (workflow_directory / "finpay_digipos_cell_acquisition_v2.yml").read_text()
         reporting = (workflow_directory / "finpay_cell_reporting_v1.yml").read_text()
@@ -315,11 +326,35 @@ class CellWorkflowTests(unittest.TestCase):
         for name in ("Dockerfile", "Dockerfile.cell-scraper"):
             text = (package / name).read_text()
             self.assertNotIn("COPY finpay_pipeline ./finpay_pipeline", text)
-            self.assertIn("COPY finpay_pipeline/*.py ./finpay_pipeline/", text)
-            self.assertIn("COPY finpay_pipeline/cell_format ./finpay_pipeline/cell_format", text)
-            self.assertIn("COPY finpay_pipeline/legacy ./finpay_pipeline/legacy", text)
+            self.assertNotIn("COPY finpay_pipeline/*.py ./finpay_pipeline/", text)
+            self.assertNotIn("COPY finpay_pipeline/__init__.py", text)
+            self.assertIn("COPY finpay_pipeline/finpay_cluster_cell ./finpay_pipeline/finpay_cluster_cell", text)
+            self.assertIn("COPY finpay_pipeline/finpay_cluster ./finpay_pipeline/finpay_cluster", text)
+            self.assertNotIn("from finpay_pipeline import", text)
+            if name == "Dockerfile.cell-scraper":
+                self.assertIn(
+                    "from finpay_pipeline.finpay_cluster_cell.cell_workflow import acquire_cell_bundle, acquire_cell_bundle_v3",
+                    text,
+                )
             self.assertNotIn("COPY finpay_pipeline/migrations", text)
             self.assertNotIn("COPY finpay_pipeline/queries", text)
+
+    def test_finpay_images_share_one_dependency_manifest(self):
+        package = Path(__file__).resolve().parents[1]
+        requirements = package / "requirements.txt"
+        self.assertTrue(requirements.is_file())
+        self.assertFalse((package / "requirements-digipos-scraper.txt").exists())
+        manifest = requirements.read_text()
+        for dependency in (
+            "kestra==2.0.0",
+            "openpyxl==3.1.5",
+            "playwright==1.58.0",
+        ):
+            self.assertIn(dependency, manifest)
+        for dockerfile in ("Dockerfile", "Dockerfile.cell-scraper", "Dockerfile.digipos-scraper"):
+            text = (package / dockerfile).read_text()
+            self.assertIn("finpay_pipeline/requirements.txt", text)
+            self.assertNotIn("requirements-digipos-scraper.txt", text)
 
 
 if __name__ == "__main__":

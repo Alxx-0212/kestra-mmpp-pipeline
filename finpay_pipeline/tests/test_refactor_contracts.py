@@ -1,16 +1,17 @@
 import ast
+import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pandas as pd
-from finpay_pipeline.cell_format import (
+from finpay_pipeline.finpay_cluster_cell import (
     classification as cell_classification,
     dedup as cell_dedup,
     summary as cell_summary,
 )
-from finpay_pipeline import (
+from finpay_pipeline.finpay_cluster import (
     classification,
     database,
     dedup,
@@ -21,7 +22,7 @@ from finpay_pipeline import (
     summary_sheets,
     unusual_sheets,
 )
-from finpay_pipeline.legacy import (
+from finpay_pipeline.finpay_cluster import (
     classification as legacy_classification,
     dedup as legacy_dedup,
     summary as legacy_summary,
@@ -180,11 +181,126 @@ def _october_sellthru_family_rows():
 
 
 class FinPayProjectSeparationContractTest(unittest.TestCase):
+    def test_cell_tools_do_not_import_legacy_root_helpers(self):
+        test_dir = Path(__file__).resolve().parent
+        files = (
+            "test_cell_calculation.py", "test_cell_acquisition.py",
+            "test_cell_format_pipeline.py", "test_cell_workflow.py",
+            "test_cell_bulk_pipeline.py", "run_cell_e2e_canary.py",
+            "run_cell_invoice_e2e_canary_v2.py",
+        )
+        for name in files:
+            with self.subTest(file=name):
+                source = (test_dir / name).read_text(encoding="utf-8")
+                self.assertFalse(
+                    "from finpay_pipeline.classification import" in source,
+                    f"{name} imports the legacy root classifier",
+                )
+                self.assertFalse(
+                    "from finpay_pipeline.digipos_scraper import" in source,
+                    f"{name} imports the legacy root scraper",
+                )
+
+    def test_legacy_root_module_aliases_are_retired(self):
+        package = Path(__file__).resolve().parents[1]
+        modules = (
+            "classification",
+            "database",
+            "dedup",
+            "detail_exports",
+            "digipos_scraper",
+            "integrity",
+            "loading",
+            "monthly",
+            "sheets_common",
+            "summary",
+            "summary_sheets",
+            "unusual_sheets",
+        )
+        for module_name in modules:
+            with self.subTest(module=module_name):
+                self.assertFalse((package / f"{module_name}.py").exists())
+                self.assertIsNone(
+                    importlib.util.find_spec(f"finpay_pipeline.{module_name}"),
+                )
+                canonical = importlib.import_module(
+                    f"finpay_pipeline.finpay_cluster.{module_name}",
+                )
+                self.assertEqual(
+                    Path(canonical.__file__).resolve(),
+                    (package / "finpay_cluster" / f"{module_name}.py").resolve(),
+                )
+
+    def test_cell_root_module_aliases_are_retired(self):
+        package = Path(__file__).resolve().parents[1]
+        cell_modules = (
+            "cell_calculation",
+            "cell_contracts",
+            "cell_database",
+            "cell_design",
+            "cell_detail_sheets",
+            "cell_invoice_sheets",
+            "cell_notifications",
+            "cell_observability",
+            "cell_progress",
+            "cell_publication",
+            "cell_publication_v2",
+            "cell_sheets",
+            "cell_workflow",
+            "digipos_cells",
+        )
+        for module_name in cell_modules:
+            with self.subTest(module=module_name):
+                self.assertFalse((package / f"{module_name}.py").exists())
+                self.assertIsNone(
+                    importlib.util.find_spec(f"finpay_pipeline.{module_name}"),
+                )
+                canonical = importlib.import_module(
+                    f"finpay_pipeline.finpay_cluster_cell.{module_name}",
+                )
+                self.assertEqual(
+                    Path(canonical.__file__).resolve(),
+                    (package / "finpay_cluster_cell" / f"{module_name}.py").resolve(),
+                )
+
+    def test_cell_symbols_are_imported_from_owned_modules(self):
+        cell_exports = {
+            "acquire_cell_bundle": "cell_workflow",
+            "acquire_cell_bundle_v3": "cell_workflow",
+            "decode_cell_google_credentials": "cell_workflow",
+            "generate_dummy_cell_design": "cell_design",
+            "prepare_cell_bundle": "cell_workflow",
+            "prepare_cell_bundle_v2": "cell_workflow",
+            "read_cell_configuration": "cell_workflow",
+            "read_cell_configuration_v2": "cell_workflow",
+            "run_cell_reporting": "cell_workflow",
+            "run_cell_reporting_v2": "cell_workflow",
+        }
+        for export, module_name in cell_exports.items():
+            with self.subTest(export=export):
+                implementation = importlib.import_module(
+                    f"finpay_pipeline.finpay_cluster_cell.{module_name}",
+                )
+                self.assertTrue(callable(getattr(implementation, export)))
+
+    def test_finpay_package_root_is_namespace_only(self):
+        package_path = Path(__file__).resolve().parents[1]
+        self.assertFalse((package_path / "__init__.py").exists())
+        spec = importlib.util.find_spec("finpay_pipeline")
+        self.assertIsNotNone(spec)
+        self.assertIsNone(spec.origin)
+        self.assertIn(
+            package_path.resolve(),
+            {Path(path).resolve() for path in spec.submodule_search_locations},
+        )
+        self.assertIsNone(importlib.util.find_spec("finpay_pipeline.integrity"))
+        self.assertIsNone(importlib.util.find_spec("finpay_pipeline.summary"))
+
     def test_legacy_and_cell_helpers_are_local_and_behaviorally_equivalent(self):
         package = Path(__file__).resolve().parents[1]
         projects = {
-            "legacy": (legacy_classification, legacy_dedup, legacy_summary),
-            "cell_format": (cell_classification, cell_dedup, cell_summary),
+            "finpay_cluster": (legacy_classification, legacy_dedup, legacy_summary),
+            "finpay_cluster_cell": (cell_classification, cell_dedup, cell_summary),
         }
         for project, modules in projects.items():
             for module_name, module in zip(("classification", "dedup", "summary"), modules):
@@ -235,8 +351,8 @@ class FinPayProjectSeparationContractTest(unittest.TestCase):
                 "summary": summary_module.summarize_by_transaction(summary_ready),
             }
 
-        legacy = results["legacy"]
-        cell = results["cell_format"]
+        legacy = results["finpay_cluster"]
+        cell = results["finpay_cluster_cell"]
         for output_name in legacy:
             with self.subTest(output=output_name):
                 pd.testing.assert_frame_equal(legacy[output_name], cell[output_name])
@@ -269,7 +385,7 @@ class PreprocessedReversalContractTest(unittest.TestCase):
         ])
 
         with patch(
-            "finpay_pipeline.classification.relabel_reversal_transactions",
+            "finpay_pipeline.finpay_cluster.classification.relabel_reversal_transactions",
             side_effect=AssertionError("should not relabel preprocessed rows"),
         ):
             summary_ready, unusual = classification.prepare_reversal_summary_transactions(df)
@@ -291,7 +407,7 @@ class PreprocessedReversalContractTest(unittest.TestCase):
         ])
 
         with patch(
-            "finpay_pipeline.classification.relabel_reversal_transactions",
+            "finpay_pipeline.finpay_cluster.classification.relabel_reversal_transactions",
             side_effect=AssertionError("should not relabel preprocessed rows"),
         ):
             detail = detail_exports.prepare_reversal_detail_export(df)
@@ -826,7 +942,7 @@ class SharedSpreadsheetOpenContractTest(unittest.TestCase):
         spreadsheet.worksheet.return_value = worksheet
 
         with patch(
-            "finpay_pipeline.unusual_sheets.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.unusual_sheets.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ) as opener:
             result = unusual_sheets.process_unusual_upload(
@@ -868,10 +984,10 @@ class SharedSpreadsheetOpenContractTest(unittest.TestCase):
             return 3, 10
 
         with patch(
-            "finpay_pipeline.summary_sheets.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ), patch(
-            "finpay_pipeline.summary_sheets.append_daily_to_gsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.append_daily_to_gsheet",
             side_effect=append_after_linkaja_reference_sheet,
         ):
             result = summary_sheets.process_daily_upload(
@@ -961,10 +1077,10 @@ class SharedSpreadsheetOpenContractTest(unittest.TestCase):
         spreadsheet.worksheet.side_effect = worksheet_by_title
 
         with patch(
-            "finpay_pipeline.summary_sheets.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ), patch(
-            "finpay_pipeline.summary_sheets.append_daily_to_gsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.append_daily_to_gsheet",
             return_value=(3, 10),
         ):
             result = summary_sheets.process_daily_upload(
@@ -1031,10 +1147,10 @@ class SharedSpreadsheetOpenContractTest(unittest.TestCase):
         spreadsheet.worksheet.side_effect = worksheet_by_title
 
         with patch(
-            "finpay_pipeline.summary_sheets.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ), patch(
-            "finpay_pipeline.summary_sheets.append_daily_to_gsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.append_daily_to_gsheet",
             return_value=(3, 10),
         ):
             result = summary_sheets.process_daily_upload(
@@ -1060,7 +1176,7 @@ class SharedSpreadsheetOpenContractTest(unittest.TestCase):
         spreadsheet.worksheet.return_value = worksheet
 
         with patch(
-            "finpay_pipeline.detail_exports.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.detail_exports.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ) as opener:
             result = detail_exports.process_transaction_detail_upload(
@@ -1111,7 +1227,7 @@ class SharedSpreadsheetOpenContractTest(unittest.TestCase):
         }])
 
         with patch(
-            "finpay_pipeline.summary_sheets.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ):
             result = summary_sheets.append_daily_to_gsheet(
@@ -1192,7 +1308,7 @@ class SharedSpreadsheetOpenContractTest(unittest.TestCase):
         }])
 
         with patch(
-            "finpay_pipeline.summary_sheets.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ):
             summary_sheets.append_daily_to_gsheet(
@@ -1279,7 +1395,7 @@ class SharedSpreadsheetOpenContractTest(unittest.TestCase):
         }])
 
         with patch(
-            "finpay_pipeline.summary_sheets.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.summary_sheets.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ):
             result = summary_sheets.append_daily_to_gsheet(
@@ -1697,16 +1813,16 @@ class FinPayGoogleSheetHardeningContractTest(unittest.TestCase):
         client = Mock()
         client.http_client.set_timeout = Mock()
         with patch(
-            "finpay_pipeline.sheets_common.google_api_preflight",
+            "finpay_pipeline.finpay_cluster.sheets_common.google_api_preflight",
             return_value={"status": 200},
         ) as preflight, patch(
-            "finpay_pipeline.sheets_common.Credentials.from_service_account_file",
+            "finpay_pipeline.finpay_cluster.sheets_common.Credentials.from_service_account_file",
             return_value=credentials,
         ), patch(
-            "finpay_pipeline.sheets_common._GoogleAuthorizedSession",
+            "finpay_pipeline.finpay_cluster.sheets_common._GoogleAuthorizedSession",
             return_value=Mock(),
         ), patch(
-            "finpay_pipeline.sheets_common.gspread.Client",
+            "finpay_pipeline.finpay_cluster.sheets_common.gspread.Client",
             return_value=client,
         ):
             result = sheets_common.make_gspread_client("/tmp/service-account.json")
@@ -1730,7 +1846,7 @@ class FinPayGoogleSheetHardeningContractTest(unittest.TestCase):
             }]
         }
         with patch(
-            "finpay_pipeline.monthly.open_or_create_finpay_spreadsheet",
+            "finpay_pipeline.finpay_cluster.monthly.open_or_create_finpay_spreadsheet",
             return_value=spreadsheet,
         ):
             result = monthly.write_finpay_monthly_to_gsheet(

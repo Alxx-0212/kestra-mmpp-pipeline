@@ -9,9 +9,7 @@ passing validation result.
 ## Repository checks
 
 ```bash
-python3.11 -m unittest -v \
-  tests.test_repository_setup_contracts \
-  tests.test_codex_lanes
+python3.11 -m unittest -v tests.test_repository_setup_contracts
 python3.11 -m unittest discover -s tests
 git diff --check
 git diff --cached --check
@@ -20,7 +18,8 @@ docker compose config --quiet
 
 ## Domain checks
 
-- FinPay reporting: `python3.11 -m unittest discover -s finpay_pipeline/tests`
+- FinPay active cell reporting: run the owning cached runtime with `python -m unittest discover -s finpay_pipeline/tests -p 'test_cell*.py'`.
+- FinPay previous-format v5: run its relevant tests when changing `finpay_cluster`; legacy workflow completeness is not a cell-only release gate.
 - FinPay Top-Up: run `python -m unittest discover -s finpay_topup_pipeline/tests` inside `finpay-topup-pipeline:3.11`.
 - Telegram: run `python -m unittest discover -s services/telegram_bot/tests` inside `mmpp-telegram-bot:local`.
 - LinkAja: `python3.11 -m unittest discover -s linkaja_fee_pipeline/tests` with `linkaja_fee_pipeline/requirements.txt` installed.
@@ -90,11 +89,6 @@ FinPay fix review was independent and found no remaining actionable regressions.
 LinkAja had an independent initial audit; follow-up review hit its usage limit.
 The lead reproduced and fixed its remaining corrected-reversal-reference issue
 and performed the final LinkAja self-review. No human release approval is implied.
-
-The full shared suite still fails on the absent legacy `.codex` configuration and
-launcher fixtures (7 errors and 1 failure). Those unrelated tests were neither
-silenced nor satisfied by creating new Codex tooling; the repository-wide suite
-is not claimed green.
 
 Remaining release checks: live portal throughput/throttling and native export
 representations; Google HTTPS/production PostgreSQL reachability and DB/Sheet

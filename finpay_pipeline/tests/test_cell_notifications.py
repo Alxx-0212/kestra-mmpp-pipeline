@@ -3,10 +3,10 @@ from unittest.mock import Mock, patch
 
 import requests
 
-from finpay_pipeline.cell_notifications import (
+from finpay_pipeline.finpay_cluster_cell.cell_notifications import (
     notification_messages, notify_from_environment, send_notifications,
 )
-from finpay_pipeline.cell_observability import cohort_counts
+from finpay_pipeline.finpay_cluster_cell.cell_observability import cohort_counts
 
 
 class CellNotificationTests(unittest.TestCase):
@@ -88,7 +88,7 @@ class CellNotificationTests(unittest.TestCase):
             "WRITE_GSHEET": "true", "SUMMARY_JSON": "{}",
             "TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "123",
         }
-        with patch("finpay_pipeline.cell_notifications.send_notifications") as send:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_notifications.send_notifications") as send:
             notify_from_environment(environment)
         self.assertEqual(len(send.call_args.args[0]), 1)
 

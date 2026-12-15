@@ -14,7 +14,7 @@
 `docker-compose.yml` owns a project-scoped `<COMPOSE_PROJECT_NAME>_mmpp-finance-network`,
 PostgreSQL 18.4, Kestra, shared database provisioning, and idempotent deployment
 of FinPay reporting and LinkAja workflows. FinPay flow YAMLs are mounted from
-`finpay_pipeline/cell_format/workflows/` and `finpay_pipeline/legacy/workflows/`.
+`finpay_pipeline/finpay_cluster_cell/workflows/` and `finpay_pipeline/finpay_cluster/workflows/`.
 Top-Up/Telegram/ngrok requires the `finpay-topup`
 profile; Redis/Superset/Superset MCP/Grist requires `optional-dashboard`. A
 change to shared infrastructure is integrator-owned and requires both-domain

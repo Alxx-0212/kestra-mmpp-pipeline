@@ -1,11 +1,11 @@
 """Offline per-cell FinPay invoice panels and permanent hold-fee regressions."""
 import unittest
 
-from finpay_pipeline.cell_calculation import CellReportConfig
-from finpay_pipeline.cell_contracts import fingerprint
-from finpay_pipeline.cell_publication import CellWorksheetTarget, _invoice_spacer_ranges
-from finpay_pipeline.cell_publication_v2 import _date_format_requests, bind_cell_style_contract
-from finpay_pipeline.cell_invoice_sheets import (
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import CellReportConfig
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+from finpay_pipeline.finpay_cluster_cell.cell_publication import CellWorksheetTarget, _invoice_spacer_ranges
+from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import _date_format_requests, bind_cell_style_contract
+from finpay_pipeline.finpay_cluster_cell.cell_invoice_sheets import (
     INVOICE_COLORS, LINKAJA_EXPECTED_FEE_HEADER, LINKAJA_EXPECTED_FEE_LABEL,
     LINKAJA_IN_CLUSTER_FEE_HEADER, LINKAJA_IN_CLUSTER_FEE_LABEL,
     LINKAJA_SHEET_NAME, SALES_FEE_LABEL, build_cell_invoice_matrix,
@@ -171,7 +171,7 @@ class CellInvoiceSheetTests(unittest.TestCase):
             self.assertEqual(matrix["values"][index][start + 2:start + 4], [0, 0])
 
     def test_raw_hold_family_reaches_summary_and_invoice_matrices(self):
-        from finpay_pipeline.cell_publication_v2 import build_cell_cluster_matrices_v2
+        from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import build_cell_cluster_matrices_v2
         from finpay_pipeline.tests.test_cell_calculation import CellCalculationTests
 
         fixture = CellCalculationTests()

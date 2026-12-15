@@ -25,12 +25,13 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from finpay_pipeline import cell_database, cell_publication_v2
-from finpay_pipeline import cell_calculation
-from finpay_pipeline.cell_contracts import fingerprint, roster_fingerprint
-from finpay_pipeline.cell_format import bulk_pipeline
-from finpay_pipeline.cell_format import pipeline as daily
-from finpay_pipeline.cell_format.settings import REPORTING_START_DATE, report_config
+from finpay_pipeline.finpay_cluster_cell import (
+    cell_calculation, cell_database, cell_publication_v2,
+)
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint, roster_fingerprint
+from finpay_pipeline.finpay_cluster_cell import bulk_pipeline
+from finpay_pipeline.finpay_cluster_cell import pipeline as daily
+from finpay_pipeline.finpay_cluster_cell.settings import REPORTING_START_DATE, report_config
 from finpay_pipeline.tests.scale_database_guard import (
     DATABASE_GUARD, USER_GUARD, validate_scale_test_dsn,
 )
@@ -186,7 +187,7 @@ def _initialize_schema(dsn: str) -> tuple[str, cell_database.CellDatabaseTarget]
         connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
         migration = (
-            Path(__file__).parents[1] / "cell_format" / "migrations"
+            Path(__file__).parents[1] / "finpay_cluster_cell" / "migrations"
             / "003_finpay_cell_reporting_v1.sql"
         )
         connection.execute(migration.read_text(), prepare=False)
@@ -316,7 +317,7 @@ def _build_prepared_bundle(path: Path, start: date, end: date, total_rows: int, 
                 "entries": prepared_entries,
             }
             # The workflow index uses the code-owned roster version, not source row metadata.
-            from finpay_pipeline.cell_format.settings import ROSTER_VERSION
+            from finpay_pipeline.finpay_cluster_cell.settings import ROSTER_VERSION
             index["roster_version"] = ROSTER_VERSION
             archive.writestr("index.json", json.dumps(index, sort_keys=True, separators=(",", ":")))
     return {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "entries": len(prepared_entries),

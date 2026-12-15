@@ -4,9 +4,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from finpay_pipeline.cell_publication import ExistingSheetAdapter, CellSheetTarget, _format_requests, _marker_entries
-from finpay_pipeline.cell_sheets import cell_grid_capacity
-from finpay_pipeline.cell_workflow import make_cell_sheet_client
+from finpay_pipeline.finpay_cluster_cell.cell_publication import ExistingSheetAdapter, CellSheetTarget, _format_requests, _marker_entries
+from finpay_pipeline.finpay_cluster_cell.cell_sheets import cell_grid_capacity
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client
 from finpay_pipeline.tests.run_cell_e2e_canary import COPY_ID, TAB_ID, TAB_NAME
 from finpay_pipeline.tests.update_cell_design_preview import WRITER_SHA
 

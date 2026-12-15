@@ -1,12 +1,12 @@
 """Offline contracts for stateless cell publication targets."""
 import unittest
 
-from finpay_pipeline.cell_format.settings import (
+from finpay_pipeline.finpay_cluster_cell.settings import (
     CELL_FORMAT_NAMING_SCHEME, REPORTING_START_DATE, account_settings, report_config,
     sheet_configuration, sheet_targets,
 )
-from finpay_pipeline.cell_publication import publish_cell_cluster
-from finpay_pipeline.cell_publication_v2 import (
+from finpay_pipeline.finpay_cluster_cell.cell_publication import publish_cell_cluster
+from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import (
     ROLES, cell_worksheet_title, preflight_cell_cluster_v2,
     publish_cell_cluster_v2, validate_output_targets,
 )

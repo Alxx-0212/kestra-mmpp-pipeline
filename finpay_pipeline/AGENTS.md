@@ -2,13 +2,13 @@
 
 Own only `finpay_pipeline/**` and related FinPay tests. Read
 [`README.md`](README.md) for current workflows, input/data contracts, and pending
-features. Keep previous-format and cell-format implementation and entry points
-independent. Each project owns its own copy of financial helpers; preserve their
-current behavior when separating them.
+features. Keep `finpay_cluster/` (previous-format) and `finpay_cluster_cell/`
+(cell-format) implementation and entry points independent. Each project owns its
+own copy of financial helpers; preserve their current behavior when separating them.
 
 ## Change Rules
 
-- Preserve existing public imports, compatibility facades, flow IDs, task artifacts, images, and secret names unless an explicit migration accounts for callers.
+- Keep imports project-local: implementation, tests, and workflow scripts use modules or entry points from their owning `finpay_pipeline.finpay_cluster` or `finpay_pipeline.finpay_cluster_cell` subpackage. The `finpay_pipeline/` root is namespace-only; do not add a root `__init__.py`, function exports, per-module aliases, or `pipeline.py`/`pipeline_refactored.py` wrappers. Cell-format is the active reporting project; legacy workflow completeness is not a release gate for cell-only changes. Preserve flow IDs, task artifacts, images, and secret names.
 - Keep source validation and computation free of clients. Reporting dry runs must not connect to PostgreSQL, Google, or Telegram; acquisition dry runs still contact DigiPOS.
 - Preserve raw labels, exact IDs, monetary values, and `Remarks`; write diagnostics to `unusual_reason`. Run unusual detection before calculation deduplication; unusual does not always mean excluded.
 - Preserve effective-date family policy and the exact raw-RECHARGE standalone SELLTHRU exception described in the README. New labels or remark-dependent rules require source characterization and regression coverage; DISBURSEMENT remains label-authoritative in v5 and cell summaries.
@@ -22,18 +22,19 @@ current behavior when separating them.
 - Queue or reject overlapping legacy writes to the same spreadsheet/worksheet/date across entry points until a shared exclusion policy is tested. A green cell tab is not database completion confirmation.
 - Keep cell publication separate from legacy targets and LinkAja calculations. Legacy invoice writing must repair the stable `LinkAja` reference worksheet before formulas use it.
 - Preserve monthly cutoff, source coverage/fingerprint, exact-ID reversal, approval, and frozen-snapshot gates. A daily backfill is not monthly/Odoo publication approval.
-- Keep nested runtime packages included explicitly in their owning Dockerfiles. Credentials remain Kestra secrets. Workbook and role-tab creation is limited to the exact configured title/aliases; sharing changes only when the workflow creates a new workbook and only for configured Finance editors. Deployment remains a separate approval.
+- Keep nested runtime packages included explicitly in their owning Dockerfiles. All FinPay images share `requirements.txt`; update the [monorepo dependency matrix](../docs/dependencies.md) when it changes. Credentials remain Kestra secrets. Workbook and role-tab creation is limited to the exact configured title/aliases; sharing changes only when the workflow creates a new workbook and only for configured Finance editors. Deployment remains a separate approval.
 - Keep cell target defaults empty. Resolve a destination from explicit flow variables/Kestra secrets; require writer and Finance editor identities, but no legacy workbook ID. When Sheets output is disabled, persistence remains independent of Google clients. Reporting dry runs do not connect to Google or PostgreSQL.
 
 ## Checks
 
-Use Python 3.11 and the owning cached runtime for the offline suite and pinned
-Kestra `v1.3.26` for native flow validation; commands are in the README.
-Check new flow imports against the package public API or explicit subpackage
-entry point. Run focused regression tests, then the complete FinPay suite and
-`git diff --check`. Report actual executed/skipped counts and unavailable lint,
-native execution, image-build, or live-service checks; missing dependencies are
-not a pass. Keep execution-result logs out of maintained operating docs.
+Use Python 3.11 and the owning cached runtime. For cell-only changes, run the
+`finpay_cluster_cell` offline suite; run legacy v5 workflow tests when changing
+`finpay_cluster`. Validate changed flows with pinned Kestra `v1.3.26` when
+available. Check imports against the owning subpackage, then run the focused
+regressions and active cell suite plus `git diff --check`. Report actual
+executed/skipped counts and unavailable lint, native execution, image-build, or
+live-service checks; missing dependencies are not a pass. Keep execution-result
+logs out of maintained operating docs.
 
 Before runtime edits, checks, live data access, or builds, follow the relevant
 [architecture](../docs/architecture.md), [validation](../docs/validation.md),

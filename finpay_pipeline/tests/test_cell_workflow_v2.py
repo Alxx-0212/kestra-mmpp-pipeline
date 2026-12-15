@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from finpay_pipeline.cell_contracts import OBSERVED_CELL_ROSTER
-from finpay_pipeline.cell_workflow import (
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import OBSERVED_CELL_ROSTER
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import (
     prepare_cell_bundle_v2, read_cell_configuration, read_cell_configuration_v2,
     run_cell_reporting_v2,
 )
@@ -47,7 +47,7 @@ def upgrade_configuration(path, roster, *, spreadsheet="dummy-v2-workbook"):
 
 class CellWorkflowV2Tests(unittest.TestCase):
     def test_cluster_alias_naming_is_pinned_and_rejects_cross_cluster_names(self):
-        from finpay_pipeline.cell_publication_v2 import cell_worksheet_title
+        from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import cell_worksheet_title
         with tempfile.TemporaryDirectory() as directory:
             bundle, config, _, _, bundle_hash = self.make_inputs(Path(directory))
             runtime = json.loads(config.read_text())
@@ -221,7 +221,7 @@ class CellWorkflowV2Tests(unittest.TestCase):
         def session(target, approved, cluster, spreadsheet, **kwargs):
             yield stores[cluster]
 
-        with patch("finpay_pipeline.cell_workflow.publish_cell_date_blocks",
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.publish_cell_date_blocks",
                    return_value={"status": "PUBLISHED", "report_date": "2026-10-13"}) as publish:
             result = run_cell_reporting_v2(bundle, config, digest, bundle_hash,
                 approved_configuration_sha256=digest, dry_run=False, write_gsheet=write_gsheet,

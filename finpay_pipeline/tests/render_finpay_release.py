@@ -15,8 +15,8 @@ FLOW_FILES = {
     "legacy": ("finpay_pipeline.yml", "finpay_legacy_day_v1.yml", "finpay_legacy_range_v1.yml"),
 }
 FLOW_DIRECTORIES = {
-    "cell": Path("cell_format") / "workflows",
-    "legacy": Path("legacy") / "workflows",
+    "cell": Path("finpay_cluster_cell") / "workflows",
+    "legacy": Path("finpay_cluster") / "workflows",
 }
 IMAGE_ARGUMENTS = {
     "finpay-pipeline:3.11": "base_image",

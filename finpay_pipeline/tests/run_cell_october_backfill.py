@@ -66,7 +66,7 @@ def dump(path, value):
 def code_hashes():
     package = Path(__file__).resolve().parents[1]
     return {str(path.relative_to(package)): sha(path) for path in
-            [*package.glob("*.py"), package / "cell_format/migrations/003_finpay_cell_reporting_v1.sql", Path(__file__)]}
+            [*package.glob("*.py"), package / "finpay_cluster_cell/migrations/003_finpay_cell_reporting_v1.sql", Path(__file__)]}
 
 
 def check(root, pin):
@@ -82,10 +82,10 @@ def prepare(root, credential, cache):
     from dataclasses import asdict
     from google.oauth2.service_account import Credentials
     from google.auth.transport.requests import AuthorizedSession
-    from finpay_pipeline.cell_calculation import CellReportConfig
-    from finpay_pipeline.cell_contracts import OBSERVED_CELL_ROSTER
-    from finpay_pipeline.cell_publication_v2 import CLUSTER_ALIASES, cell_worksheet_title
-    from finpay_pipeline.cell_workflow import read_cell_configuration_v2
+    from finpay_pipeline.finpay_cluster_cell.cell_calculation import CellReportConfig
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import OBSERVED_CELL_ROSTER
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import CLUSTER_ALIASES, cell_worksheet_title
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import read_cell_configuration_v2
     private_root(root, create=True)
     if any(root.iterdir()) or ROSTER != OBSERVED_CELL_ROSTER or ALIASES != CLUSTER_ALIASES:
         raise ValueError("backfill root not fresh or verified mappings changed")

@@ -9,16 +9,16 @@ import json
 import uuid
 from pathlib import Path
 
-from finpay_pipeline.cell_calculation import build_cluster_report
-from finpay_pipeline.cell_contracts import fingerprint
-from finpay_pipeline.cell_publication import (
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import build_cluster_report
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+from finpay_pipeline.finpay_cluster_cell.cell_publication import (
     ExistingSheetAdapter, CellSheetTarget, GUARD_PREFIX, MANAGED_PREFIX,
     _editors_match, _format_requests, _manual_values, _marker_entries,
     _marker_request, _padded, _protection_requests, _status_requests,
     _verify_final_protections, _verify_marker, matrix_write_requests,
 )
-from finpay_pipeline.cell_sheets import cell_grid_capacity, render_cell_matrix
-from finpay_pipeline.cell_workflow import make_cell_sheet_client, prepare_cell_bundle
+from finpay_pipeline.finpay_cluster_cell.cell_sheets import cell_grid_capacity, render_cell_matrix
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client, prepare_cell_bundle
 from finpay_pipeline.tests.run_cell_e2e_canary import COPY_ID, TAB_ID, TAB_NAME, DATES
 
 CONFIG_SHA = "7f7355d731d461729424000478cd06b4c348840fd1e89fee2bf464a9bc771215"

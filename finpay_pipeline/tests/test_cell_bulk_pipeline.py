@@ -12,20 +12,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from finpay_pipeline.cell_calculation import build_cluster_report
-from finpay_pipeline.cell_contracts import (
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import build_cluster_report
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import (
     OBSERVED_CELL_ROSTER, configured_cells, fingerprint, roster_fingerprint,
 )
-from finpay_pipeline.cell_database import CellDatabaseTarget, validate_cluster_batch
-from finpay_pipeline.cell_format import bulk_pipeline
-from finpay_pipeline.cell_format.bulk_pipeline import (
+from finpay_pipeline.finpay_cluster_cell.cell_database import CellDatabaseTarget, validate_cluster_batch
+from finpay_pipeline.finpay_cluster_cell import bulk_pipeline
+from finpay_pipeline.finpay_cluster_cell.bulk_pipeline import (
     persist_cell_range, preprocess_cell_range, publish_cell_range,
 )
-from finpay_pipeline.cell_format.settings import (
+from finpay_pipeline.finpay_cluster_cell.settings import (
     REPORTING_START_DATE, ROSTER_VERSION, account_settings, report_config, selected_clusters,
 )
-from finpay_pipeline.cell_publication_v2 import ROLES
-from finpay_pipeline.digipos_scraper import _write_xhr_export
+from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import ROLES
+from finpay_pipeline.finpay_cluster_cell.digipos_scraper import _write_xhr_export
 
 START = "2026-10-01"
 END = "2026-10-02"
@@ -383,7 +383,7 @@ class CellBulkPipelineTests(unittest.TestCase):
             root = Path(temporary)
             _, _, prepared_path, prepared = self._preprocess(root)
             store, sessions = MemoryCellStore(), []
-            with patch("finpay_pipeline.cell_calculation.calculate_cell_day") as calculate:
+            with patch("finpay_pipeline.finpay_cluster_cell.cell_calculation.calculate_cell_day") as calculate:
                 result = self._persist(prepared_path, prepared, store, calls=sessions)
                 calculate.assert_not_called()
             self.assertEqual(len(sessions), 1)
@@ -611,7 +611,7 @@ class CellBulkPipelineTests(unittest.TestCase):
                 bulk_pipeline.validate_cell_bulk_sheet_range(START, END, "ALL")
 
     def test_workflow_scripts_compile_and_keep_writes_serial(self):
-        workflow = Path(__file__).parents[1] / "cell_format" / "workflows" / "finpay_cell_bulk_v1.yml"
+        workflow = Path(__file__).parents[1] / "finpay_cluster_cell" / "workflows" / "finpay_cell_bulk_v1.yml"
         text = workflow.read_text(encoding="utf-8")
         ids = (
             "preflight_cell_bulk_targets", "preflight_cell_database", "acquire_cell_bulk",
@@ -654,7 +654,7 @@ class CellBulkPipelineTests(unittest.TestCase):
         self.assertIn(retry_block, publish)
 
     def test_bulk_reporting_tasks_explicitly_select_the_configured_network(self):
-        workflow = Path(__file__).parents[1] / "cell_format" / "workflows" / "finpay_cell_bulk_v1.yml"
+        workflow = Path(__file__).parents[1] / "finpay_cluster_cell" / "workflows" / "finpay_cell_bulk_v1.yml"
         text = workflow.read_text(encoding="utf-8")
         self.assertIn(
             '  cell_reporting_network: "kestra-mmpp-local-20261020_mmpp-finance-network"',

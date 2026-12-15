@@ -98,13 +98,13 @@ kestra:
 
 
 def client_from_environment():
-    from finpay_pipeline.cell_workflow import make_cell_sheet_client
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client
     return make_cell_sheet_client(ops.google_credentials())
 
 
 def provision_tabs():
-    from finpay_pipeline.cell_format.settings import CELL_ROSTER
-    from finpay_pipeline.cell_publication_v2 import ROLES, cell_worksheet_title
+    from finpay_pipeline.finpay_cluster_cell.settings import CELL_ROSTER
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import ROLES, cell_worksheet_title
 
     root = ops.evidence_root()
     state = ops.load_state(root)
@@ -238,7 +238,7 @@ _AUDIT = {"last_request": 0.0, "requests": 0, "mutations": 0, "sheet_ids": set()
 
 def scoped_sheet_client(credentials_info):
     """Allow only this workbook's 32 targets; pace requests below per-user quota."""
-    from finpay_pipeline.cell_workflow import make_cell_sheet_client
+    from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client
     client = make_cell_sheet_client(credentials_info)
     root = ops.evidence_root()
     profile = ops.read_json(root / "profile.json")
@@ -363,7 +363,7 @@ def render_flow():
         if old not in text:
             raise ops.Blocked("isolated_flow_private_target_env_marker_missing")
         text = text.replace(old, new)
-    prefix = ["from finpay_pipeline.cell_format import settings as _settings",
+    prefix = ["from finpay_pipeline.finpay_cluster_cell import settings as _settings",
               "_settings.CELL_FORMAT_NAMING_SCHEME = 'cluster_alias'",
               f"_settings.CELL_FORMAT_SPREADSHEET_ID = {WORKBOOK!r}",
               f"_settings.CELL_FORMAT_WRITER_EMAIL = {profile['writer_email']!r}",
@@ -546,12 +546,12 @@ def status():
 def inspect_pending_publication():
     """Read-only diagnosis of the single failed first-cluster Sheets epoch."""
     import psycopg
-    from finpay_pipeline.cell_contracts import fingerprint
-    from finpay_pipeline.cell_publication import (
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import (
         GUARD_PREFIX, ExistingSheetAdapter, CellWorksheetTarget, _marker_entries,
         _verify_final_protections,
     )
-    from finpay_pipeline.cell_publication_v2 import _verify_style, _verify_values
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import _verify_style, _verify_values
 
     root, state = ops.evidence_root(), ops.load_state(ops.evidence_root())
     if state.get("execution_id") != "24umLdqU273WDvk334WGQ9" or state.get("execution_state") != "FAILED":
@@ -711,8 +711,8 @@ def inspect_pending_publication():
 
 def finalize_pending_publication():
     """Complete DB status only after an exact read-only four-tab verification."""
-    from finpay_pipeline.cell_contracts import fingerprint
-    from finpay_pipeline.cell_database import CellDatabaseTarget, cell_publication_session
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+    from finpay_pipeline.finpay_cluster_cell.cell_database import CellDatabaseTarget, cell_publication_session
 
     root, state = ops.evidence_root(), ops.load_state(ops.evidence_root())
     if state.get("execution_id") != "24umLdqU273WDvk334WGQ9" or state.get("execution_state") != "FAILED":
@@ -792,8 +792,8 @@ def finalize_pending_publication():
 def rename_tabs_to_cluster_aliases():
     """Rename only the 32 initialized target tabs; preserve IDs and contents."""
     import psycopg
-    from finpay_pipeline.cell_publication_v2 import CLUSTER_ALIASES, GUARD_PREFIX, ROLES, cell_worksheet_title
-    from finpay_pipeline.cell_publication import PUBLICATION_METADATA_KEY
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import CLUSTER_ALIASES, GUARD_PREFIX, ROLES, cell_worksheet_title
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import PUBLICATION_METADATA_KEY
 
     root, state = ops.evidence_root(), ops.load_state(ops.evidence_root())
     receipt = ops.read_json(root / "pending-publication-reconciliation.json")
@@ -922,7 +922,7 @@ def rename_tabs_to_cluster_aliases():
 def download_persisted_handoff():
     """Retain the original committed handoff artifact for publication recovery."""
     import requests
-    from finpay_pipeline.cell_format.bulk_pipeline import MAX_BULK_HANDOFF_BYTES
+    from finpay_pipeline.finpay_cluster_cell.bulk_pipeline import MAX_BULK_HANDOFF_BYTES
 
     root, state = ops.evidence_root(), ops.load_state(ops.evidence_root())
     receipt_path = root / "execution-receipt.json"
@@ -968,7 +968,7 @@ def download_persisted_handoff():
 
 
 def verify_alias_handoffs():
-    from finpay_pipeline.cell_format import bulk_pipeline
+    from finpay_pipeline.finpay_cluster_cell import bulk_pipeline
 
     root = ops.evidence_root()
     items = ops.read_json(root / "alias-publication-handoffs.json")
@@ -1020,7 +1020,7 @@ def filter_unpublished_alias_handoffs():
 
 def split_remaining_handoffs():
     """Produce checksum-verified single-cluster handoffs for alias publication."""
-    from finpay_pipeline.cell_format import bulk_pipeline
+    from finpay_pipeline.finpay_cluster_cell import bulk_pipeline
 
     root = ops.evidence_root()
     reconciliation = ops.read_json(root / "pending-publication-reconciliation.json")
@@ -1093,15 +1093,15 @@ def render_remaining_flow():
         header.extend([f"  - id: {item['id']}", "    type: FILE", "    required: true"])
     code = [
         "import json, os, time",
-        "from finpay_pipeline.cell_format import settings as _settings",
+        "from finpay_pipeline.finpay_cluster_cell import settings as _settings",
         "_settings.CELL_FORMAT_NAMING_SCHEME = 'cluster_alias'",
         f"_settings.CELL_FORMAT_SPREADSHEET_ID = {WORKBOOK!r}",
         f"_settings.CELL_FORMAT_WRITER_EMAIL = {profile['writer_email']!r}",
         f"_settings.CELL_FORMAT_FINANCE_EMAILS = {profile['finance_emails']!r}",
         f"_settings.CELL_FORMAT_WORKSHEET_IDS = {profile['targets']!r}",
-        "from finpay_pipeline.cell_contracts import sha256_file_bounded",
-        "from finpay_pipeline.cell_workflow import make_cell_sheet_client as _make_sheet_client",
-        "from finpay_pipeline.cell_format import bulk_pipeline as _bulk",
+        "from finpay_pipeline.finpay_cluster_cell.cell_contracts import sha256_file_bounded",
+        "from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client as _make_sheet_client",
+        "from finpay_pipeline.finpay_cluster_cell import bulk_pipeline as _bulk",
         "_last_sheets_request = [0.0]",
         "def _paced_sheet_client(info):",
         "    client = _make_sheet_client(info)",
@@ -1307,12 +1307,12 @@ def restore_original_unrelated_sheet():
 def verify_final_bulk():
     """Read-only end-to-end verification for sources, publications and target sheets."""
     import psycopg
-    from finpay_pipeline.cell_contracts import fingerprint
-    from finpay_pipeline.cell_format.settings import CELL_ROSTER
-    from finpay_pipeline.cell_publication import (
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+    from finpay_pipeline.finpay_cluster_cell.settings import CELL_ROSTER
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import (
         ExistingSheetAdapter, CellWorksheetTarget, _marker_entries, _verify_final_protections,
     )
-    from finpay_pipeline.cell_publication_v2 import (
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import (
         ROLES, _verify_marker, _verify_style, _verify_values, cell_worksheet_title,
     )
 
@@ -1559,7 +1559,7 @@ def record_partial_bulk_result():
     """Persist sanitized DB/native evidence while final independent Sheets reads are offline."""
     import psycopg
     import requests
-    from finpay_pipeline.cell_publication_v2 import CLUSTER_ALIASES
+    from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import CLUSTER_ALIASES
 
     root, state = ops.evidence_root(), ops.load_state(ops.evidence_root())
     auth = (os.environ["E2E_KESTRA_USER"], os.environ["E2E_KESTRA_PASSWORD"])
@@ -1618,8 +1618,8 @@ def record_partial_bulk_result():
 
 def verify():
     import psycopg
-    from finpay_pipeline.cell_contracts import fingerprint
-    from finpay_pipeline.cell_format.settings import CELL_ROSTER
+    from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+    from finpay_pipeline.finpay_cluster_cell.settings import CELL_ROSTER
     root, state = ops.evidence_root(), ops.load_state(ops.evidence_root())
     ops.require_state(state, "EXECUTION_TERMINAL")
     if (state["execution_state"] != "SUCCESS" or len(state["native_tasks"]) != len(BULK_TASKS)

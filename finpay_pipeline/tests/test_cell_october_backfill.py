@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from finpay_pipeline.cell_contracts import OBSERVED_CELL_ROSTER
-from finpay_pipeline.cell_publication_v2 import CLUSTER_ALIASES, cell_worksheet_title
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import OBSERVED_CELL_ROSTER
+from finpay_pipeline.finpay_cluster_cell.cell_publication_v2 import CLUSTER_ALIASES, cell_worksheet_title
 from finpay_pipeline.tests import run_cell_october_backfill as run
 
 

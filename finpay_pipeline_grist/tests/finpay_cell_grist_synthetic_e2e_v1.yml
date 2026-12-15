@@ -44,7 +44,7 @@ tasks:
       from finpay_pipeline.cell_database import preflight_cell_database
       from finpay_pipeline.cell_format import preprocess_cell_day, persist_cell_day
       from finpay_pipeline.cell_format.settings import database_target
-      from finpay_pipeline.digipos_scraper import _write_xhr_export
+      from finpay_pipeline.finpay_cluster.digipos_scraper import _write_xhr_export
 
       day = os.environ["REPORT_DATE"]
       cluster = os.environ["CLUSTER_ID"]

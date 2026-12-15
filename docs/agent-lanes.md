@@ -11,9 +11,9 @@ workflow, schema/migration, compatibility facade, and shared manifest at a time.
 | LinkAja | `linkaja_fee_pipeline/**`, related tests |
 | Integrator | `AGENTS.md`, `README.md`, `INSTRUCTIONS.md`, `docs/**`, `.kilo/**`, `.codex/**`, `scripts/**`, `docker-compose.yml`, `config/**`, root tests |
 
-Use `scripts/codex-lanes` only from a clean `integration/mmpp-next` checkout.
-It creates and checks isolated worktrees but never merges, deploys, migrates, or
-cleans them. Shared-worktree agents do not stage, commit, stash, reset, or clean.
+This document defines file ownership and handoffs; it does not manage worktree
+lifecycle or integrate branches. Shared-worktree agents do not stage, commit,
+stash, reset, or clean.
 
 Preserve unrelated dirty/untracked changes. Domain handoffs must list changed
 files, preserved contracts, cross-lane requests, checks, failures, and exact

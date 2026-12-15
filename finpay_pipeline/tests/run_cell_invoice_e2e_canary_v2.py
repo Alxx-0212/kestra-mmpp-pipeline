@@ -17,13 +17,13 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from finpay_pipeline.cell_calculation import CellReportConfig
-from finpay_pipeline.cell_contracts import configured_cells, fingerprint, roster_fingerprint
-from finpay_pipeline.cell_database import CELL_MIGRATION
-from finpay_pipeline.cell_publication import ExistingSheetAdapter, _padded, _verify_final_protections, _verify_marker
-from finpay_pipeline.cell_sheets import column_letter
-from finpay_pipeline.cell_workflow import make_cell_sheet_client, run_cell_reporting_v2
-from finpay_pipeline.digipos_scraper import HEADERS, _write_xhr_export
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import CellReportConfig
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import configured_cells, fingerprint, roster_fingerprint
+from finpay_pipeline.finpay_cluster_cell.cell_database import CELL_MIGRATION
+from finpay_pipeline.finpay_cluster_cell.cell_publication import ExistingSheetAdapter, _padded, _verify_final_protections, _verify_marker
+from finpay_pipeline.finpay_cluster_cell.cell_sheets import column_letter
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import make_cell_sheet_client, run_cell_reporting_v2
+from finpay_pipeline.finpay_cluster_cell.digipos_scraper import HEADERS, _write_xhr_export
 
 WORKBOOK = "1OFPQJ4UMU83tXMJDGwN0GW5Zs66AAGnxXYlVNFeWWvg"
 TARGETS = {"summary": (1900164101, "412110 Summary"),
@@ -352,7 +352,7 @@ def execute_canary(args):
 
 
 def next_target(role, writer):
-    from finpay_pipeline.cell_publication import CellSheetTarget
+    from finpay_pipeline.finpay_cluster_cell.cell_publication import CellSheetTarget
     return CellSheetTarget(WORKBOOK, TARGETS[role][0], writer, (writer,))
 
 

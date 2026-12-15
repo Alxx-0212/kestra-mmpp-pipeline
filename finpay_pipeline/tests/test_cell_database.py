@@ -9,8 +9,8 @@ from contextlib import contextmanager
 from datetime import date
 from unittest.mock import Mock
 
-from finpay_pipeline.cell_contracts import configured_cells, fingerprint
-from finpay_pipeline.cell_database import (
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import configured_cells, fingerprint
+from finpay_pipeline.finpay_cluster_cell.cell_database import (
     CELL_MIGRATION, CELL_STATE_RETIREMENT_MIGRATION, CELL_RUNTIME_PRIVILEGE_MIGRATION,
     CELL_TXN_FINALIZATION_MIGRATION, CellDatabaseTarget, CellStore, cell_publication_session,
     preflight_cell_database, prepare_cell_day, safe_cell_database_error, validate_cluster_batch,

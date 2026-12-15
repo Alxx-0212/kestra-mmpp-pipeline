@@ -1,9 +1,9 @@
 """Synthetic Reversal/Unusual detail rows preserve cell lineage and schemas."""
 import unittest
 
-from finpay_pipeline.cell_calculation import CellReportConfig
-from finpay_pipeline.cell_contracts import fingerprint
-from finpay_pipeline.cell_detail_sheets import (
+from finpay_pipeline.finpay_cluster_cell.cell_calculation import CellReportConfig
+from finpay_pipeline.finpay_cluster_cell.cell_contracts import fingerprint
+from finpay_pipeline.finpay_cluster_cell.cell_detail_sheets import (
     REVERSAL_HEADERS, UNUSUAL_HEADERS, build_cell_detail_history, build_cell_detail_matrix,
     detail_format_requests,
 )

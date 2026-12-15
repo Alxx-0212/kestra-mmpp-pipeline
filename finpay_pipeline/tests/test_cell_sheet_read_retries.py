@@ -6,8 +6,8 @@ from unittest.mock import Mock, call, patch
 
 from requests.exceptions import ConnectionError, Timeout
 
-from finpay_pipeline.cell_publication import ExistingSheetAdapter, _padded
-from finpay_pipeline.cell_workflow import _CellSheetHTTPAdapter, make_cell_sheet_client
+from finpay_pipeline.finpay_cluster_cell.cell_publication import ExistingSheetAdapter, _padded
+from finpay_pipeline.finpay_cluster_cell.cell_workflow import _CellSheetHTTPAdapter, make_cell_sheet_client
 
 
 class FakeResponse:
@@ -44,7 +44,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
 
         with patch("google.oauth2.service_account.Credentials.from_service_account_info", return_value=credentials), \
              patch("google.auth.transport.requests.AuthorizedSession", return_value=session) as authorized_session, \
-             patch("finpay_pipeline.cell_workflow._CellSheetHTTPAdapter", return_value=adapter) as http_adapter, \
+             patch("finpay_pipeline.finpay_cluster_cell.cell_workflow._CellSheetHTTPAdapter", return_value=adapter) as http_adapter, \
              patch("gspread.Client", return_value=client) as gspread_client:
             result = make_cell_sheet_client({"client_email": "writer@example.test"})
 
@@ -87,8 +87,8 @@ class CellSheetReadRetriesTests(unittest.TestCase):
             starts.append(now[0])
             return response
 
-        with patch("finpay_pipeline.cell_workflow.time.monotonic", side_effect=lambda: now[0]), \
-             patch("finpay_pipeline.cell_workflow.time.sleep", side_effect=lambda delay: now.__setitem__(0, now[0] + delay)) as sleep, \
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.time.monotonic", side_effect=lambda: now[0]), \
+             patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.time.sleep", side_effect=lambda delay: now.__setitem__(0, now[0] + delay)) as sleep, \
              patch("requests.adapters.HTTPAdapter.send", side_effect=send) as transport:
             for request in requests:
                 self.assertIs(adapter.send(request, timeout=(30, 300)), response)
@@ -106,8 +106,8 @@ class CellSheetReadRetriesTests(unittest.TestCase):
         def send(request, **kwargs):
             now[0] += 5
 
-        with patch("finpay_pipeline.cell_workflow.time.monotonic", side_effect=lambda: now[0]), \
-             patch("finpay_pipeline.cell_workflow.time.sleep") as sleep, \
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.time.monotonic", side_effect=lambda: now[0]), \
+             patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.time.sleep") as sleep, \
              patch("requests.adapters.HTTPAdapter.send", side_effect=send) as transport:
             adapter.send(SimpleNamespace(method="POST"))
             adapter.send(SimpleNamespace(method="GET"))
@@ -122,8 +122,8 @@ class CellSheetReadRetriesTests(unittest.TestCase):
         read = SimpleNamespace(method="GET")
         error = Timeout("synthetic ambiguous mutation timeout")
 
-        with patch("finpay_pipeline.cell_workflow.time.monotonic", side_effect=lambda: now[0]), \
-             patch("finpay_pipeline.cell_workflow.time.sleep", side_effect=lambda delay: now.__setitem__(0, now[0] + delay)) as sleep, \
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.time.monotonic", side_effect=lambda: now[0]), \
+             patch("finpay_pipeline.finpay_cluster_cell.cell_workflow.time.sleep", side_effect=lambda delay: now.__setitem__(0, now[0] + delay)) as sleep, \
              patch("requests.adapters.HTTPAdapter.send", side_effect=[error, object()]) as transport:
             with self.assertRaises(Timeout) as raised:
                 adapter.send(write, timeout=(30, 300))
@@ -144,7 +144,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
             [["value"]],
         ]
 
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             self.assertEqual(self.adapter.read(1, 1), [["value"]])
 
         self.assertEqual(self.worksheet.get.call_count, 4)
@@ -154,7 +154,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
         errors = [APIReadError(429) for _ in range(6)]
         self.worksheet.get.side_effect = errors
 
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             with self.assertRaises(APIReadError) as raised:
                 self.adapter.read(1, 1)
 
@@ -166,7 +166,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
         quota = APIReadError(403)
         quota.error = {"errors": [{"domain": "usageLimits", "reason": "userRateLimitExceeded"}]}
         self.worksheet.get.side_effect = [APIReadError(408), quota, [["value"]]]
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             self.assertEqual(self.adapter.read(1, 1), [["value"]])
         self.assertEqual(self.worksheet.get.call_count, 3)
         self.assertEqual(sleep.call_args_list, [call(2), call(4)])
@@ -179,7 +179,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
                 error = APIReadError(403)
                 error.error = {"errors": [{"domain": domain, "reason": reason}]}
                 self.worksheet.get.side_effect = error
-                with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+                with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
                     with self.assertRaises(APIReadError):
                         self.adapter.read(1, 1)
                 self.assertEqual(self.worksheet.get.call_count, 1)
@@ -187,7 +187,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
         error = APIReadError(403)
         error.error = {"errors": [{"domain": "usageLimits", "reason": "rateLimitExceeded"}]}
         self.spreadsheet.batch_update.side_effect = error
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             with self.assertRaises(APIReadError):
                 self.adapter.batch_update([{"updateCells": {}}])
         self.spreadsheet.batch_update.assert_called_once()
@@ -203,7 +203,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
             {"sheets": [{"properties": {"sheetId": 7, "title": "Approved Tab"}}]},
         ]
 
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             metadata = self.adapter.metadata()
 
         self.assertEqual(metadata["implicitOwnerEmails"], ["owner@example.test"])
@@ -237,7 +237,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
             }
 
         self.spreadsheet.fetch_sheet_metadata.side_effect = fetch_metadata
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             pages = list(self.adapter.read_style(101, 1))
 
         self.assertEqual([len(page["formats"]) for page in pages], [100, 1])
@@ -253,7 +253,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
             APIReadError(429, headers={"retry-after": "5.5"}),
             [["value"]],
         ]
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             self.assertEqual(self.adapter.read(1, 1), [["value"]])
         self.assertEqual(sleep.call_args_list, [call(5.5)])
 
@@ -263,7 +263,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
                 self.worksheet.get.reset_mock(side_effect=True)
                 error = APIReadError(429, headers={"Retry-After": value})
                 self.worksheet.get.side_effect = error
-                with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+                with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
                     with self.assertRaises(APIReadError) as raised:
                         adapter.read(1, 1)
                 self.assertIs(raised.exception, error)
@@ -277,7 +277,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
                 self.worksheet.get.reset_mock(side_effect=True)
                 error = APIReadError(status_code)
                 self.worksheet.get.side_effect = error
-                with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+                with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
                     with self.assertRaises(APIReadError) as raised:
                         adapter.read(1, 1)
                 self.assertIs(raised.exception, error)
@@ -286,7 +286,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
 
         self.spreadsheet.client.request.reset_mock(side_effect=True)
         self.spreadsheet.client.request.return_value = FakeResponse(payload={"id": "wrong-book"})
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             with self.assertRaisesRegex(ValueError, "ownership metadata identity mismatch"):
                 self.adapter.metadata()
         self.assertEqual(self.spreadsheet.client.request.call_count, 1)
@@ -295,7 +295,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
 
         self.spreadsheet.fetch_sheet_metadata.reset_mock(side_effect=True)
         self.spreadsheet.fetch_sheet_metadata.return_value = {"spreadsheetId": "wrong-book"}
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             with self.assertRaisesRegex(ValueError, "style spreadsheet identity mismatch"):
                 list(self.adapter.read_style(1, 1))
         self.assertEqual(self.spreadsheet.fetch_sheet_metadata.call_count, 1)
@@ -303,7 +303,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
 
         self.worksheet.get.reset_mock(side_effect=True)
         self.worksheet.get.return_value = [["one"], ["unexpected"]]
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             with self.assertRaisesRegex(ValueError, "unexpected spreadsheet readback dimensions"):
                 _padded(self.adapter.read(1, 1), 1, 1)
         self.assertEqual(self.worksheet.get.call_count, 1)
@@ -313,7 +313,7 @@ class CellSheetReadRetriesTests(unittest.TestCase):
         error = APIReadError(503)
         self.spreadsheet.batch_update.side_effect = error
 
-        with patch("finpay_pipeline.cell_publication.time.sleep") as sleep:
+        with patch("finpay_pipeline.finpay_cluster_cell.cell_publication.time.sleep") as sleep:
             with self.assertRaises(APIReadError) as raised:
                 self.adapter.batch_update([{"updateCells": {}}])
 

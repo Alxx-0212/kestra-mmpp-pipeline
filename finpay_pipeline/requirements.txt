@@ -1,9 +1,10 @@
-polars==0.20.31
-pandas==2.2.2
-pandera==0.20.4
 gspread==6.1.2
 google-auth==2.30.0
-pyarrow
-kestra
-openpyxl
+kestra==2.0.0
+openpyxl==3.1.5
+pandas==2.2.2
+pandera==0.20.4
+playwright==1.58.0
+polars==0.20.31
 psycopg[binary]==3.2.3
+pyarrow

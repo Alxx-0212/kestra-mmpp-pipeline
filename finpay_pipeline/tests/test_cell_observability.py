@@ -3,7 +3,7 @@ import io
 import json
 import unittest
 
-from finpay_pipeline.cell_observability import observed, report
+from finpay_pipeline.finpay_cluster_cell.cell_observability import observed, report
 
 
 class CellObservabilityTests(unittest.TestCase):
