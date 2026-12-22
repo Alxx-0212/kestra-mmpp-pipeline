@@ -138,6 +138,7 @@ class FinPayWorkflowContractTest(unittest.TestCase):
                 "finpay_cell_bulk_v1.yml",
                 "finpay_cell_daily_trigger_v1.yml",
                 "finpay_cell_day_v1.yml",
+                "finpay_cell_monthly_fee_summary_v1.yml",
                 "finpay_cell_range_v1.yml",
                 "finpay_cell_reporting_v1.yml",
                 "finpay_cell_reporting_v2.yml",
@@ -158,6 +159,91 @@ class FinPayWorkflowContractTest(unittest.TestCase):
                     {path.name for path in directory.glob("*.yml")}, filenames,
                 )
         self.assertEqual(list((FINPAY_ROOT / "workflows").glob("*.yml")), [])
+
+    def test_monthly_fee_summary_is_disabled_and_targets_only_sheet9(self):
+        workflow_path = CELL_WORKFLOW_DIR / "finpay_cell_monthly_fee_summary_v1.yml"
+        text = workflow_path.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^id: finpay_cell_monthly_fee_summary_v1$")
+        self.assertRegex(text, r"(?m)^namespace: finance\.finpay$")
+        self.assertIn('worksheet_title: "Sheet9"', text)
+        self.assertIn('reporting_start_date: "2026-10-01"', text)
+        self.assertIn("- id: report_month\n    type: STRING\n    defaults: \"\"", text)
+        self.assertIn('dry_run\n    type: BOOLEAN\n    defaults: true', text)
+        self.assertIn('write_gsheet\n    type: BOOLEAN\n    defaults: false', text)
+        self.assertIn('cron: "0 7 2 * *"', text)
+        self.assertIn("timezone: Asia/Makassar", text)
+        self.assertIn("disabled: true", text)
+        self.assertIn("containerImage: finpay-pipeline:3.11", text)
+        self.assertIn("GCP_SA_KEY", text)
+        self.assertIn("FINPAY_CELL_WRITER_EMAIL", text)
+        self.assertIn("FINPAY_CELL_FINANCE_EMAILS", text)
+        self.assertIn("FINPAY_PROTECTION_EDITOR_EMAILS", text)
+        self.assertIn("drive.metadata.readonly", text)
+        self.assertIn("_spreadsheet_implicit_owner_emails", text)
+        self.assertIn("MONTH_INDEX:", text)
+        self.assertIn("MAX_MONTH_INDEX:", text)
+
+        copy_task = _task_block(text, "export_monthly_fee_data")
+        self.assertIn("public.finpay_cell_current_results_v1", copy_task)
+        self.assertIn('runIf: "{{ not inputs.dry_run and inputs.write_gsheet }}"', copy_task)
+        sql = copy_task.split("    sql: |-\n", 1)[1]
+        sql = "\n".join(line[6:] for line in sql.splitlines() if line.startswith("      "))
+        self.assertIn("RECHARGEFEE", sql)
+        self.assertIn("PEMBELIAN RECHARGE OUT CLUSTER", sql)
+        self.assertIn("SELLTHRUFEE", sql)
+        self.assertIn("SELLTHRUSALESFEE", sql)
+        self.assertIn("* 200", sql)
+        for cell_code in (
+            "412111", "412112", "422091", "422092", "422011", "422012", "422013",
+            "422221", "422222", "422101", "422102", "422181", "422182",
+            "422041", "422042", "422043", "422141", "422142",
+        ):
+            self.assertIn(f"'{cell_code}'", sql)
+        self.assertNotRegex(sql, r"(?i)\b(?:insert|update|delete|truncate|create|alter)\b")
+
+        publish_task = _task_block(text, "publish_monthly_fee_summary_sheet9")
+        self.assertIn('runIf: "{{ not inputs.dry_run and inputs.write_gsheet }}"', publish_task)
+        self.assertIn("FEE NGRS - RECHARGEFEE", publish_task)
+        self.assertIn("FEE TELKOMSEL (Rp)", publish_task)
+        self.assertIn("KETERANGAN", publish_task)
+        self.assertIn("COUNT x RP200", publish_task)
+        self.assertIn("FEE SISTEM (Rp)", publish_task)
+        self.assertIn("GMM", publish_task)
+        self.assertIn("MMPP", publish_task)
+        self.assertIn("FINPAY MONTHLY FEE SUMMARY", publish_task)
+        self.assertIn("MONTH_BLOCK_ROWS = 10", publish_task)
+        self.assertIn("MONTH_BLOCK_STRIDE = 11", publish_task)
+        self.assertIn("PANEL_COUNT = 8", publish_task)
+        self.assertIn('"endColumnIndex": MAX_COLUMNS', publish_task)
+        self.assertIn('value_render_option="FORMULA"', publish_task)
+        self.assertIn('"addProtectedRange"', publish_task)
+        self.assertIn('"updateProtectedRange"', publish_task)
+        self.assertIn('"deleteProtectedRange"', publish_task)
+        self.assertIn('"mergeCells"', publish_task)
+        self.assertIn('"updateBorders"', publish_task)
+        self.assertIn('"range": {"sheetId": worksheet.id}', publish_task)
+        self.assertIn('"unprotectedRanges": unprotected_input_ranges', publish_task)
+        self.assertIn("unmanaged protected range", publish_task)
+        self.assertIn("system_column}{sheet_row}-{telco_column}{sheet_row}", publish_task)
+        self.assertNotIn("ID Cluster", publish_task)
+        self.assertNotIn("Jenis Baris", publish_task)
+        self.assertNotIn('"Sumber"', publish_task)
+        self.assertNotIn("add_worksheet", publish_task)
+        self.assertNotIn("worksheet.clear", publish_task)
+        self.assertNotIn("pip install", publish_task)
+        self.assertNotIn("requirementsFile", publish_task)
+        self.assertIn("max_refresh_attempts=0", publish_task)
+        self.assertIn("spreadsheet.batch_update", publish_task)
+
+        script_marker = "    script: |-\n"
+        self.assertIn(script_marker, publish_task)
+        script_lines = publish_task.split(script_marker, 1)[1].splitlines()
+        script = []
+        for line in script_lines:
+            if line and not line.startswith("      "):
+                break
+            script.append(line[6:] if line.startswith("      ") else "")
+        compile("\n".join(script), str(workflow_path), "exec")
 
     def test_flow_identity_and_manual_input_contract(self):
         text = _workflow_text()

@@ -20,6 +20,7 @@ register it in Kestra or apply it to a database.
 | Capability | State |
 |---|---|
 | Cell acquisition and four-tab reporting | Implemented through the compatibility flows below. |
+| Monthly fee summary | Implemented as an independent, schedule-disabled Kestra flow that reads `finpay_txn` and writes one monthly block to the existing Sheet9 tab. |
 | Independent subpackages, date-range acquisition, and staged cell tasks | Implemented; range inputs and task boundaries below. |
 | Cell running SALDO | The database stores no cumulative balance; Sheet formulas calculate SALDO from persisted history and leave it explicitly unverified when required history is missing. The reporting boundary is October 1, 2026. |
 | Cell publication targets | Configure the destination name/optional pinned ID, writer, and Finance editors through Kestra secrets or per-flow variables. Name-only targets create a missing workbook; missing alias tabs are provisioned automatically. A missing pinned ID fails closed. |
@@ -37,6 +38,7 @@ legacy v5 entry points.
 |---|---|---|
 | Cell format | `finpay_cell_range_v1` | `finpay_cell_day_v1` in date-scoped mode, with four explicit stages. |
 | Bulk cell | `finpay_cell_bulk_v1` | Range acquisition/preprocessing, persist every selected cluster/date, then publish date blocks. |
+| Monthly fee summary | `finpay_cell_monthly_fee_summary_v1` | Read-only `CopyOut` for one selected month, then replace only that month's four-table block in Sheet9. |
 
 Daily scheduling is owned by `finpay_cell_daily_trigger_v1`, which calls the
 manual date-explicit `finpay_cell_range_v1` flow.
@@ -61,6 +63,78 @@ The checked-in daily trigger currently has `disabled: false`. Registering that
 YAML as-is can enable scheduled executions; use a separately reviewed disabled
 deployment artifact until schedule activation is explicitly authorized. Local
 workflow edits alone do not establish the scheduler's registered state.
+
+### Monthly Fee Summary MVP
+
+`finpay_cell_monthly_fee_summary_v1` selects one month at a time, starting at
+`2026-10`. The optional `report_month` input must use `YYYY-MM`; when omitted,
+the flow selects the previous complete calendar month in `Asia/Makassar`. It
+rejects months before the reporting boundary or after the previous complete
+month. The SQL task reads only `public.finpay_cell_current_results_v1`; it does
+not modify database tables, source generations, or daily workflow output.
+
+The one-sheet monthly summary has four fee cases: NGRS `RECHARGEFEE`, expected
+recharge-out cluster fee, ST `SELLTHRUFEE`, and hold ST `SELLTHRUSALESFEE`. All
+four fee tables for MMPP appear horizontally, followed by all four GMM fee tables
+in the same strip. Each table has five columns: `CLUSTER`, `FEE SISTEM`,
+`FEE TELKOMSEL`, `GAP`, and `KETERANGAN`; one spacer column separates adjacent
+tables and the company groups. The month block has one `TOTAL` per table, no
+combined MMPP+GMM total, and repeats vertically for each month. MMPP contains
+PKY, MRT, BGI, TNT, TDR, and MRW; GMM contains BOLMONG and KOTAMOBAGU. GMM uses
+two cluster rows and leaves the remaining cluster slots empty so its totals align
+with MMPP. Fee values are gross; reversal rows are not netted.
+
+`FEE SISTEM` for NGRS uses the recorded DB `RECHARGEFEE` amount; the Rp20
+per-transaction value is a business rule, not a stored rate field. Expected
+recharge-out fee uses the transaction count multiplied by Rp200; the count is
+not a display column, and Rp200 is stated in the section title. ST and hold ST
+use their respective recorded DB amounts. The Finance report value is entered
+manually in `FEE TELKOMSEL` for all four sections. `GAP` is a locked formula,
+`FEE SISTEM - FEE TELKOMSEL`, and remains blank until its Telkomsel input is
+entered. `KETERANGAN` is editable. Company total rows sum each column, including
+partial Telkomsel and GAP inputs.
+
+Coverage is checked for every configured cell and calendar day in every month.
+Missing cell-days, malformed summary payloads, unexpected cells, or an incomplete
+month fail before a Sheet request is made. Sheet9 must already exist; this flow
+does not create or initialize a worksheet. Each month occupies ten content rows
+in a 47-column A:AU block, indexed from the `2026-10` reporting boundary, with
+one blank spacer row before the next month. The first row contains only the two
+company bands; the eight five-column fee tables follow horizontally. Every
+fee-table title repeats the report month/year. The old source/status metadata
+rows and global month title are omitted. MMPP and GMM company headers have
+distinct soft colors and a thick divider; all fee-table cells have borders. The
+writer validates the company bands and each fee title, and refuses unmanaged
+content or protections. It rewrites
+only the selected month's block; other months, workbook tabs, and workbook
+sharing remain unchanged.
+
+The layout follows the Finance reference's white, minimal format with Calibri
+headers, accounting number formats, merged section/company titles, and hidden
+gridlines. Borders appear on every table cell, with stronger panel edges as
+separators. It removes visible cluster IDs, per-row company labels, counts, and
+row-type fields. Rerunning a month rebuilds the complete block and resets that
+month's FEE TELKOMSEL and KETERANGAN inputs to blank; this remains a stateless,
+one-way Sheet view and does not preserve manual values across reruns.
+
+One managed full-sheet protection locks Sheet9. Only FEE TELKOMSEL and KETERANGAN
+input ranges are exceptions, each with a strict Finance-editor range protection.
+`FINPAY_PROTECTION_EDITOR_EMAILS` is the input-cell allowlist and must be a subset
+of `FINPAY_CELL_FINANCE_EMAILS`; the service-account writer can also rewrite those
+inputs. Managed protection metadata is read and verified without reading cell
+grids. Stale protections owned by this workflow are migrated to the new ranges;
+unmanaged or duplicate protections fail closed. Protection coverage extends
+through the latest complete reporting month. The flow does not change Drive-level
+workbook sharing. It uses `drive.metadata.readonly` only to recognize the
+spreadsheet's implicit owners when verifying protected-range editors. The Python
+Script task uses the existing `finpay-pipeline:3.11` image; no new image build or
+Python dependency is introduced.
+
+The monthly schedule is `0 7 2 * *` in `Asia/Makassar` and is checked in with
+`disabled: true`. Manual inputs default to `dry_run=true`, `write_gsheet=false`,
+and an empty `report_month` (previous complete month); those defaults skip both
+PostgreSQL and Google API calls. The schedule supplies live-write inputs but
+remains disabled until separately deployed and explicitly activated.
 
 The daily cell acquisition task also copies validated XLSX files to the Docker
 host bind mount `/tmp/finpay inbox/<cluster>/<date>/<inbox_generation_sha256>/<cell>/`. The

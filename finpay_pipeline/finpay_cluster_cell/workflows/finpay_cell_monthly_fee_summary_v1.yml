@@ -1,0 +1,1326 @@
+id: finpay_cell_monthly_fee_summary_v1
+namespace: finance.finpay
+description: >-
+  Rebuild the gross monthly fee summary from finpay_txn current cell results and
+  publish the requested monthly block and managed edit cells to Sheet9.
+
+labels:
+  project: finpay-cell-reporting
+  purpose: monthly-fee-summary
+
+concurrency:
+  limit: 1
+  behavior: QUEUE
+
+variables:
+  reporting_start_date: "2026-10-01"
+  spreadsheet_id: "1biKuDa10NvcTMgIKxqVgeB3_3JAmLeZYsWk9ui4dT84"
+  worksheet_title: "Sheet9"
+
+inputs:
+  - id: report_month
+    type: STRING
+    defaults: ""
+  - id: dry_run
+    type: BOOLEAN
+    defaults: true
+  - id: write_gsheet
+    type: BOOLEAN
+    defaults: false
+
+triggers:
+  - id: monthly_fee_summary_0700_wita
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "0 7 2 * *"
+    timezone: Asia/Makassar
+    disabled: true
+    inputs:
+      report_month: ""
+      dry_run: false
+      write_gsheet: true
+
+tasks:
+  - id: skip_external_monthly_work
+    type: io.kestra.plugin.core.log.Log
+    message: "Monthly fee summary skipped; dry_run must be false and write_gsheet must be true."
+    runIf: "{{ inputs.dry_run or not inputs.write_gsheet }}"
+
+  - id: resolve_report_month
+    type: io.kestra.plugin.scripts.python.Script
+    logLevel: INFO
+    containerImage: finpay-pipeline:3.11
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    env:
+      REPORT_MONTH: "{{ inputs.report_month }}"
+      REPORTING_START_DATE: "{{ vars.reporting_start_date }}"
+    script: |-
+      import os
+      import re
+      from datetime import date, datetime, timedelta, timezone
+      from kestra import Kestra
+
+      raw_month = os.environ.get("REPORT_MONTH", "").strip()
+      start_month = date.fromisoformat(os.environ["REPORTING_START_DATE"])
+      now_wita = datetime.now(timezone.utc) + timedelta(hours=8)
+      current_month = date(now_wita.year, now_wita.month, 1)
+      latest_complete_month = (
+          date(current_month.year - 1, 12, 1)
+          if current_month.month == 1
+          else date(current_month.year, current_month.month - 1, 1)
+      )
+
+      if raw_month:
+          if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", raw_month):
+              raise ValueError("report_month must use YYYY-MM")
+          year, month = (int(part) for part in raw_month.split("-"))
+          selected_month = date(year, month, 1)
+      else:
+          selected_month = latest_complete_month
+
+      if selected_month < start_month or selected_month > latest_complete_month:
+          raise ValueError("report_month is outside the complete cell-reporting window")
+      month_index = (selected_month.year - start_month.year) * 12 + selected_month.month - start_month.month
+      max_month_index = (latest_complete_month.year - start_month.year) * 12 + latest_complete_month.month - start_month.month
+      Kestra.outputs({
+          "report_month_start": selected_month.isoformat(),
+          "report_month": selected_month.strftime("%Y-%m"),
+          "month_index": month_index,
+          "max_month_index": max_month_index,
+      })
+
+  - id: export_monthly_fee_data
+    type: io.kestra.plugin.jdbc.postgresql.CopyOut
+    runIf: "{{ not inputs.dry_run and inputs.write_gsheet }}"
+    url: "jdbc:postgresql://{{ secret('FINPAY_TXN_DB_HOST') }}:{{ secret('FINPAY_TXN_DB_PORT') }}/{{ secret('FINPAY_TXN_DB_NAME') }}"
+    username: "{{ secret('FINPAY_TXN_DB_USER') }}"
+    password: "{{ secret('FINPAY_TXN_DB_PASSWORD') }}"
+    format: CSV
+    header: true
+    socketTimeout: 120
+    sql: |-
+      WITH parameters AS (
+          SELECT DATE '{{ outputs.resolve_report_month.vars.report_month_start }}' AS report_month
+      ),
+      months AS (
+          SELECT parameters.report_month FROM parameters
+      ),
+      cluster_roster(company, company_order, cluster_alias, cluster_id, cluster_order, cell_codes) AS (
+          VALUES
+              ('MMPP', 1, 'PKY', '412110', 1, ARRAY['412111', '412112']::text[]),
+              ('MMPP', 1, 'MRT', '422090', 2, ARRAY['422091', '422092']::text[]),
+              ('MMPP', 1, 'BGI', '422010', 3, ARRAY['422011', '422012', '422013']::text[]),
+              ('MMPP', 1, 'TNT', '422220', 4, ARRAY['422221', '422222']::text[]),
+              ('MMPP', 1, 'TDR', '422100', 5, ARRAY['422101', '422102']::text[]),
+              ('MMPP', 1, 'MRW', '422180', 6, ARRAY['422181', '422182']::text[]),
+              ('GMM', 2, 'BOLMONG', '422040', 1, ARRAY['422041', '422042', '422043']::text[]),
+              ('GMM', 2, 'KOTAMOBAGU', '422140', 2, ARRAY['422141', '422142']::text[])
+      ),
+      expected_cell_days AS (
+          SELECT
+              months.report_month,
+              days.report_date::date AS report_date,
+              roster.cluster_id,
+              cells.cell_code
+          FROM months
+          CROSS JOIN LATERAL generate_series(
+              months.report_month::timestamp,
+              (months.report_month + INTERVAL '1 month' - INTERVAL '1 day')::timestamp,
+              INTERVAL '1 day'
+          ) AS days(report_date)
+          CROSS JOIN cluster_roster AS roster
+          CROSS JOIN LATERAL unnest(roster.cell_codes) AS cells(cell_code)
+      ),
+      coverage AS (
+          SELECT
+              expected.report_month,
+              COUNT(*)::bigint AS expected_cell_days,
+              COUNT(current_result.report_date)::bigint AS present_cell_days,
+              COUNT(*) FILTER (WHERE current_result.report_date IS NULL)::bigint AS missing_cell_days,
+              COUNT(*) FILTER (
+                  WHERE current_result.report_date IS NOT NULL
+                    AND COALESCE(jsonb_typeof(current_result.result->'summary'), 'null') <> 'array'
+              )::bigint AS invalid_summary_rows,
+              COUNT(*) FILTER (WHERE current_result.report_date IS NOT NULL)::bigint AS selected_cell_days
+          FROM expected_cell_days AS expected
+          LEFT JOIN public.finpay_cell_current_results_v1 AS current_result
+            ON current_result.report_date = expected.report_date
+           AND current_result.cluster_id = expected.cluster_id
+           AND current_result.cell_code = expected.cell_code
+          GROUP BY expected.report_month
+      ),
+      unexpected_cell_days AS (
+          SELECT
+              months.report_month,
+              COUNT(*)::bigint AS unexpected_cell_days
+          FROM months
+          JOIN public.finpay_cell_current_results_v1 AS current_result
+            ON current_result.report_date >= months.report_month
+           AND current_result.report_date < months.report_month + INTERVAL '1 month'
+          LEFT JOIN cluster_roster AS roster
+            ON roster.cluster_id = current_result.cluster_id
+           AND current_result.cell_code = ANY(roster.cell_codes)
+          WHERE roster.cluster_id IS NULL
+          GROUP BY months.report_month
+      ),
+      summary_items AS (
+          SELECT
+              months.report_month,
+              current_result.cluster_id,
+              UPPER(BTRIM(summary_item.value->>'Transaction')) AS transaction_label,
+              COALESCE(NULLIF(summary_item.value->>'Sum_of_Debet', '')::numeric, 0::numeric) AS sum_of_debet,
+              COALESCE(NULLIF(summary_item.value->>'Transaction_Count', '')::bigint, 0::bigint) AS transaction_count
+          FROM months
+          JOIN public.finpay_cell_current_results_v1 AS current_result
+            ON current_result.report_date >= months.report_month
+           AND current_result.report_date < months.report_month + INTERVAL '1 month'
+          CROSS JOIN LATERAL jsonb_array_elements(
+              CASE
+                  WHEN jsonb_typeof(current_result.result->'summary') = 'array'
+                  THEN current_result.result->'summary'
+                  ELSE '[]'::jsonb
+              END
+          ) AS summary_item(value)
+      ),
+      cluster_metrics AS (
+          SELECT
+              months.report_month,
+              roster.company,
+              roster.company_order,
+              roster.cluster_alias,
+              roster.cluster_id,
+              roster.cluster_order,
+              COALESCE(SUM(items.transaction_count) FILTER (
+                  WHERE items.transaction_label = 'RECHARGEFEE'
+              ), 0)::bigint AS fee_ngrs_count,
+              COALESCE(SUM(items.sum_of_debet) FILTER (
+                  WHERE items.transaction_label = 'RECHARGEFEE'
+              ), 0::numeric) AS fee_ngrs_amount,
+              COALESCE(SUM(items.transaction_count) FILTER (
+                  WHERE items.transaction_label = 'PEMBELIAN RECHARGE OUT CLUSTER'
+              ), 0)::bigint AS out_cluster_purchase_count,
+              COALESCE(SUM(items.transaction_count) FILTER (
+                  WHERE items.transaction_label = 'SELLTHRUFEE'
+              ), 0)::bigint AS fee_st_count,
+              COALESCE(SUM(items.sum_of_debet) FILTER (
+                  WHERE items.transaction_label = 'SELLTHRUFEE'
+              ), 0::numeric) AS fee_st_amount,
+              COALESCE(SUM(items.transaction_count) FILTER (
+                  WHERE items.transaction_label = 'SELLTHRUSALESFEE'
+              ), 0)::bigint AS bar_a_hold_count,
+              COALESCE(SUM(items.sum_of_debet) FILTER (
+                  WHERE items.transaction_label = 'SELLTHRUSALESFEE'
+              ), 0::numeric) AS bar_a_hold_amount
+          FROM months
+          CROSS JOIN cluster_roster AS roster
+          LEFT JOIN summary_items AS items
+            ON items.report_month = months.report_month
+           AND items.cluster_id = roster.cluster_id
+          GROUP BY
+              months.report_month,
+              roster.company,
+              roster.company_order,
+              roster.cluster_alias,
+              roster.cluster_id,
+              roster.cluster_order
+      )
+      SELECT
+          metrics.report_month,
+          metrics.company,
+          metrics.company_order,
+          metrics.cluster_alias,
+          metrics.cluster_id,
+          metrics.cluster_order,
+          CASE
+              WHEN coverage.missing_cell_days = 0
+               AND coverage.invalid_summary_rows = 0
+               AND COALESCE(unexpected.unexpected_cell_days, 0) = 0
+              THEN 'COMPLETE'
+              ELSE 'INCOMPLETE'
+          END AS coverage_status,
+          coverage.expected_cell_days,
+          coverage.present_cell_days,
+          coverage.missing_cell_days,
+          coverage.invalid_summary_rows,
+          COALESCE(unexpected.unexpected_cell_days, 0)::bigint AS unexpected_cell_days,
+          metrics.fee_ngrs_count,
+          metrics.fee_ngrs_amount,
+          metrics.out_cluster_purchase_count,
+          (metrics.out_cluster_purchase_count::numeric * 200::numeric) AS out_cluster_expected_amount,
+          metrics.fee_st_count,
+          metrics.fee_st_amount,
+          metrics.bar_a_hold_count,
+          metrics.bar_a_hold_amount
+      FROM cluster_metrics AS metrics
+      JOIN coverage USING (report_month)
+      LEFT JOIN unexpected_cell_days AS unexpected USING (report_month)
+      ORDER BY metrics.report_month, metrics.company_order, metrics.cluster_order
+
+  - id: publish_monthly_fee_summary_sheet9
+    type: io.kestra.plugin.scripts.python.Script
+    runIf: "{{ not inputs.dry_run and inputs.write_gsheet }}"
+    logLevel: INFO
+    containerImage: finpay-pipeline:3.11
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    inputFiles:
+      monthly_fee_data.csv: "{{ outputs.export_monthly_fee_data.uri }}"
+    env:
+      GCP_SA_KEY: "{{ secret('GCP_SA_KEY') }}"
+      CELL_FORMAT_WRITER_EMAIL: "{{ secret('FINPAY_CELL_WRITER_EMAIL') }}"
+      CELL_FORMAT_FINANCE_EMAILS: "{{ secret('FINPAY_CELL_FINANCE_EMAILS') }}"
+      FINPAY_PROTECTION_EDITOR_EMAILS: "{{ secret('FINPAY_PROTECTION_EDITOR_EMAILS') }}"
+      MONTHLY_SUMMARY_SPREADSHEET_ID: "{{ vars.spreadsheet_id }}"
+      MONTHLY_SUMMARY_WORKSHEET: "{{ vars.worksheet_title }}"
+      REPORTING_START_DATE: "{{ vars.reporting_start_date }}"
+      REPORT_MONTH_START: "{{ outputs.resolve_report_month.vars.report_month_start }}"
+      MONTH_INDEX: "{{ outputs.resolve_report_month.vars.month_index }}"
+      MAX_MONTH_INDEX: "{{ outputs.resolve_report_month.vars.max_month_index }}"
+    outputFiles:
+      - monthly_fee_summary_result.json
+    script: |-
+      import csv
+      import json
+      import os
+      import re
+      from collections import defaultdict
+      from datetime import date
+      from decimal import Decimal, InvalidOperation
+
+      from google.auth.transport.requests import AuthorizedSession
+      import gspread
+      from google.oauth2.service_account import Credentials
+      from finpay_pipeline.finpay_cluster_cell.cell_publication import (
+          _editors_match,
+          _spreadsheet_implicit_owner_emails,
+      )
+
+      TITLE = "FINPAY MONTHLY FEE SUMMARY"
+      MAX_EXACT_RUPIAH = 9007199254740991
+      PANEL_WIDTH = 5
+      PANEL_SPACER = 1
+      PANEL_COUNT = 8
+      MAX_COLUMNS = PANEL_COUNT * PANEL_WIDTH + (PANEL_COUNT - 1) * PANEL_SPACER
+      MONTH_BLOCK_ROWS = 10
+      MONTH_BLOCK_STRIDE = 11
+      LEGACY_MONTH_BLOCK_ROWS = 12
+      COMPANY_HEADER_ROW = 0
+      TABLE_TITLE_ROW = 1
+      TABLE_HEADER_ROW = 2
+      DATA_START_ROW = 3
+      TOTAL_ROW = 9
+      LEGACY_DATA_START_ROW = 4
+      LEGACY_COMPANY_HEADER_ROW = 1
+      LEGACY_TABLE_TITLE_ROW = 2
+      LEGACY_TABLE_HEADER_ROW = 3
+      LEGACY_COMPANY_HEADER_ROW = 1
+      LEGACY_TABLE_TITLE_ROW = 2
+      PROTECTION_DESCRIPTION = "FINPAY_MONTHLY_FEE_SUMMARY_SHEET9_V1"
+      PALETTE = {
+          "white": "#ffffff",
+          "text": "#202a33",
+          "mmpp_header": "#dce9f6",
+          "gmm_header": "#e3efe6",
+          "company_divider": "#71808c",
+      }
+      ACCOUNTING_NUMBER_FORMAT = '_-* #,##0_-;\\-* #,##0_-;_-* "-"??_-;_-@'
+      PANEL_HEADERS = ["CLUSTER", "FEE SISTEM (Rp)", "FEE TELKOMSEL (Rp)", "GAP (Rp)", "KETERANGAN"]
+      COMPANY_PANEL_STARTS = {"MMPP": 0, "GMM": 4 * (PANEL_WIDTH + PANEL_SPACER)}
+      ROSTER = {
+          "MMPP": (
+              ("PKY", "412110"),
+              ("MRT", "422090"),
+              ("BGI", "422010"),
+              ("TNT", "422220"),
+              ("TDR", "422100"),
+              ("MRW", "422180"),
+          ),
+          "GMM": (
+              ("BOLMONG", "422040"),
+              ("KOTAMOBAGU", "422140"),
+          ),
+      }
+      LEGACY_TABLE_TITLES = (
+          "FEE NGRS - RECHARGEFEE (RULE RP20/TRX)",
+          "EXPECTED RECHARGE OUT CLUSTER FEE (COUNT x RP200)",
+          "ST FEE - SELLTHRUFEE (RP100) | BAR PLATFORM",
+          "HOLD ST FEE - SELLTHRUSALESFEE | BAR B FINPAY",
+      )
+      TABLES = (
+          {
+              "title": "FEE NGRS - RECHARGEFEE (RP20/TRX)",
+              "amount_field": "fee_ngrs_amount",
+          },
+          {
+              "title": "EXPECTED RECHARGE OUT CLUSTER FEE (COUNT x RP200)",
+              "amount_field": "out_cluster_expected_amount",
+          },
+          {
+              "title": "ST FEE - SELLTHRUFEE (RP100) | BAR PLATFORM",
+              "amount_field": "fee_st_amount",
+          },
+          {
+              "title": "HOLD ST FEE - SELLTHRUSALESFEE | BAR B FINPAY",
+              "amount_field": "bar_a_hold_amount",
+          },
+      )
+      PANEL_LAYOUT = tuple(
+          (company, table_index, COMPANY_PANEL_STARTS[company] + table_index * (PANEL_WIDTH + PANEL_SPACER))
+          for company in ("MMPP", "GMM")
+          for table_index in range(len(TABLES))
+      )
+      PANEL_STARTS = [panel_start for _company, _table_index, panel_start in PANEL_LAYOUT]
+
+      def _int_value(value, field):
+          try:
+              number = Decimal(str(value or "0"))
+          except (InvalidOperation, ValueError):
+              raise ValueError("invalid numeric value in " + field) from None
+          if not number.is_finite() or number != number.to_integral_value():
+              raise ValueError("non-integer value in " + field)
+          result = int(number)
+          if abs(result) > MAX_EXACT_RUPIAH:
+              raise ValueError("value exceeds exact spreadsheet integer range in " + field)
+          return result
+
+      def _next_month(value):
+          year, month = (int(part) for part in value.split("-"))
+          return f"{year + 1:04d}-01" if month == 12 else f"{year:04d}-{month + 1:02d}"
+
+      with open("monthly_fee_data.csv", newline="", encoding="utf-8-sig") as source:
+          records = list(csv.DictReader(source))
+      if not records:
+          raise RuntimeError("monthly fee query returned no eligible reporting months")
+
+      by_month = defaultdict(dict)
+      coverage_by_month = {}
+      aliases_by_company = {
+          company: {cluster_id: alias for alias, cluster_id in clusters}
+          for company, clusters in ROSTER.items()
+      }
+      for record in records:
+          report_date = date.fromisoformat(record["report_month"])
+          if report_date.day != 1:
+              raise RuntimeError("query returned a report_month that is not month-start")
+          month = report_date.strftime("%Y-%m")
+          expected = _int_value(record["expected_cell_days"], "expected_cell_days")
+          present = _int_value(record["present_cell_days"], "present_cell_days")
+          missing = _int_value(record["missing_cell_days"], "missing_cell_days")
+          invalid = _int_value(record["invalid_summary_rows"], "invalid_summary_rows")
+          unexpected = _int_value(record["unexpected_cell_days"], "unexpected_cell_days")
+          coverage = (record["coverage_status"], expected, present, missing, invalid, unexpected)
+          prior_coverage = coverage_by_month.setdefault(month, coverage)
+          if prior_coverage != coverage:
+              raise RuntimeError("coverage metadata differs within a reporting month")
+          if (
+              record["coverage_status"] != "COMPLETE"
+              or expected != present
+              or missing != 0
+              or invalid != 0
+              or unexpected != 0
+          ):
+              raise RuntimeError("cell data coverage is incomplete; Sheet9 was not changed")
+
+          company = record["company"]
+          cluster_id = str(record["cluster_id"])
+          if aliases_by_company.get(company, {}).get(cluster_id) != record["cluster_alias"]:
+              raise RuntimeError("query cluster/company mapping differs from the report roster")
+          key = (month, company, cluster_id)
+          if key in by_month[month]:
+              raise RuntimeError("duplicate cluster-month summary row")
+
+          metrics = {
+              "company": company,
+              "cluster_alias": record["cluster_alias"],
+              "cluster_id": cluster_id,
+          }
+          for count_key, amount_key in (
+              ("fee_ngrs_count", "fee_ngrs_amount"),
+              ("out_cluster_purchase_count", "out_cluster_expected_amount"),
+              ("fee_st_count", "fee_st_amount"),
+              ("bar_a_hold_count", "bar_a_hold_amount"),
+          ):
+              metrics[count_key] = _int_value(record[count_key], count_key)
+              metrics[amount_key] = _int_value(record[amount_key], amount_key)
+              if metrics[count_key] < 0 or metrics[amount_key] < 0:
+                  raise RuntimeError("negative gross fee value is not publishable")
+          if metrics["out_cluster_expected_amount"] != metrics["out_cluster_purchase_count"] * 200:
+              raise RuntimeError("expected out-cluster fee does not equal purchase count times Rp200")
+          by_month[month][key] = metrics
+
+      months = sorted(by_month)
+      report_month_start = date.fromisoformat(os.environ["REPORT_MONTH_START"])
+      report_month = report_month_start.strftime("%Y-%m")
+      if months != [report_month]:
+          raise RuntimeError("query result does not match the requested report_month")
+      start_month = date.fromisoformat(os.environ["REPORTING_START_DATE"]).strftime("%Y-%m")
+      month_index = int(os.environ["MONTH_INDEX"])
+      max_month_index = int(os.environ["MAX_MONTH_INDEX"])
+      start_year, start_number = (int(part) for part in start_month.split("-"))
+      period_index = (report_month_start.year - start_year) * 12 + report_month_start.month - start_number
+      if period_index != month_index or month_index < 0 or month_index > max_month_index:
+          raise RuntimeError("report_month block index is invalid")
+
+      for report_month in months:
+          actual = {
+              (record["company"], record["cluster_id"])
+              for record in by_month[report_month].values()
+          }
+          expected = {
+              (company, cluster_id)
+              for company, clusters in ROSTER.items()
+              for _, cluster_id in clusters
+          }
+          if actual != expected:
+              raise RuntimeError("report month does not contain the configured eight-cluster roster")
+
+      def _column_letter(zero_based_index):
+          value = zero_based_index + 1
+          result = ""
+          while value:
+              value, remainder = divmod(value - 1, 26)
+              result = chr(65 + remainder) + result
+          return result
+
+      block_start_index = month_index * MONTH_BLOCK_STRIDE
+      rows = [[""] * MAX_COLUMNS for _ in range(MONTH_BLOCK_ROWS)]
+      rows[COMPANY_HEADER_ROW][COMPANY_PANEL_STARTS["MMPP"]] = "MMPP"
+      rows[COMPANY_HEADER_ROW][COMPANY_PANEL_STARTS["GMM"]] = "GMM"
+      table_title_rows = [TABLE_TITLE_ROW]
+      company_header_rows = [COMPANY_HEADER_ROW]
+      table_header_rows = [TABLE_HEADER_ROW]
+      subtotal_rows = [TOTAL_ROW]
+      editable_templates = []
+
+      for company, table_index, panel_start in PANEL_LAYOUT:
+          table = TABLES[table_index]
+          rows[TABLE_TITLE_ROW][panel_start] = f"{report_month} | {table['title']}"
+          for column_offset, header in enumerate(PANEL_HEADERS):
+              rows[TABLE_HEADER_ROW][panel_start + column_offset] = header
+
+          cluster_amounts = []
+          detail_end = DATA_START_ROW + len(ROSTER[company])
+          editable_templates.append((DATA_START_ROW, detail_end, panel_start + 2))
+          editable_templates.append((DATA_START_ROW, detail_end, panel_start + 4))
+          for cluster_index, (cluster_alias, cluster_id) in enumerate(ROSTER[company]):
+              metrics = by_month[report_month][(report_month, company, cluster_id)]
+              amount = metrics[table["amount_field"]]
+              cluster_amounts.append(amount)
+              row_index = DATA_START_ROW + cluster_index
+              row = rows[row_index]
+              row[panel_start] = cluster_alias
+              row[panel_start + 1] = amount
+              sheet_row = block_start_index + row_index + 1
+              system_column = _column_letter(panel_start + 1)
+              telco_column = _column_letter(panel_start + 2)
+              row[panel_start + 3] = (
+                  f'=IF({telco_column}{sheet_row}="","",'
+                  f'{system_column}{sheet_row}-{telco_column}{sheet_row})'
+              )
+
+          total_amount = sum(cluster_amounts)
+          if abs(total_amount) > MAX_EXACT_RUPIAH:
+              raise RuntimeError("company subtotal exceeds exact spreadsheet integer range")
+          first_detail_row = block_start_index + DATA_START_ROW + 1
+          last_detail_row = block_start_index + DATA_START_ROW + len(ROSTER[company])
+          telco_column = _column_letter(panel_start + 2)
+          gap_column = _column_letter(panel_start + 3)
+          total_row = rows[TOTAL_ROW]
+          total_row[panel_start] = "TOTAL"
+          total_row[panel_start + 1] = total_amount
+          total_row[panel_start + 2] = (
+              f"=SUM({telco_column}{first_detail_row}:{telco_column}{last_detail_row})"
+          )
+          total_row[panel_start + 3] = (
+              f"=SUM({gap_column}{first_detail_row}:{gap_column}{last_detail_row})"
+          )
+
+      if len(rows) != MONTH_BLOCK_ROWS or any(len(row) != MAX_COLUMNS for row in rows):
+          raise RuntimeError("generated monthly block has an invalid shape")
+
+      spreadsheet_id = os.environ["MONTHLY_SUMMARY_SPREADSHEET_ID"]
+      worksheet_title = os.environ["MONTHLY_SUMMARY_WORKSHEET"]
+
+      def parse_emails(raw, field):
+          raw = raw.strip()
+          values = json.loads(raw) if raw.startswith("[") else raw.split(",")
+          if not isinstance(values, list):
+              raise RuntimeError(field + " must be a JSON array or comma-separated list")
+          emails = sorted({str(email).strip().casefold() for email in values if str(email).strip()})
+          if not emails or any(not re.fullmatch(r"[^@\s,]+@[^@\s,]+\.[^@\s,]+", email) for email in emails):
+              raise RuntimeError(field + " contains no valid email identities")
+          return emails
+
+      finance_emails = parse_emails(os.environ.get("CELL_FORMAT_FINANCE_EMAILS", ""), "Finance editor identities")
+      configured_protection_editors = parse_emails(
+          os.environ.get("FINPAY_PROTECTION_EDITOR_EMAILS", ""),
+          "Protection editor identities",
+      )
+      credentials_info = json.loads(os.environ["GCP_SA_KEY"])
+      credentials = Credentials.from_service_account_info(
+          credentials_info,
+          scopes=[
+              "https://www.googleapis.com/auth/spreadsheets",
+              "https://www.googleapis.com/auth/drive.metadata.readonly",
+          ],
+      )
+      configured_writer = os.environ["CELL_FORMAT_WRITER_EMAIL"].strip().casefold()
+      credential_writer = str(credentials_info.get("client_email", "")).strip().casefold()
+      if (
+          not re.fullmatch(r"[^@\s,]+@[^@\s,]+\.[^@\s,]+", configured_writer)
+          or configured_writer != credential_writer
+      ):
+          raise RuntimeError("Google service-account identity differs from the configured writer")
+      if not set(configured_protection_editors).issubset(set(finance_emails)):
+          raise RuntimeError("protection editors must be configured Finance editors")
+
+      session = AuthorizedSession(credentials, max_refresh_attempts=0, refresh_timeout=10)
+      client = gspread.Client(auth=credentials, session=session)
+      client.set_timeout((10, 20))
+      spreadsheet = client.open_by_key(spreadsheet_id)
+      implicit_owner_emails = _spreadsheet_implicit_owner_emails(spreadsheet, spreadsheet_id)
+      worksheet = spreadsheet.worksheet(worksheet_title)
+
+      block_end_index = block_start_index + len(rows)
+      protected_end_index = max_month_index * MONTH_BLOCK_STRIDE + MONTH_BLOCK_ROWS
+      block_start_row = block_start_index + 1
+      block_end_row = block_end_index
+      expected_panel_titles = [
+          f"{report_month} | {TABLES[table_index]['title']}"
+          for _company, table_index, _panel_start in PANEL_LAYOUT
+      ]
+      preview_panel_titles = [
+          f"{report_month} | SYNTHETIC PREVIEW | {TABLES[table_index]['title']}"
+          for _company, table_index, _panel_start in PANEL_LAYOUT
+      ]
+      existing_last_column = _column_letter(max(worksheet.col_count, MAX_COLUMNS) - 1)
+      target_existing = worksheet.get(
+          f"A{block_start_row}:{existing_last_column}{block_end_row}",
+          value_render_option="FORMULA",
+      )
+      target_has_values = any(str(value).strip() for row in target_existing for value in row)
+      legacy_rows = worksheet.get(
+          f"A1:{existing_last_column}{LEGACY_MONTH_BLOCK_ROWS}",
+          value_render_option="FORMULA",
+      )
+      legacy_panel_titles = [
+          f"{start_month} | {LEGACY_TABLE_TITLES[table_index]}"
+          for _company, table_index, _panel_start in PANEL_LAYOUT
+      ]
+      legacy_preview_panel_titles = [
+          f"{start_month} | SYNTHETIC PREVIEW | {LEGACY_TABLE_TITLES[table_index]}"
+          for _company, table_index, _panel_start in PANEL_LAYOUT
+      ]
+      legacy_title = f"{TITLE} - {start_month} - SYNTHETIC PREVIEW"
+      legacy_layout = (
+          bool(legacy_rows)
+          and bool(legacy_rows[0])
+          and legacy_rows[0][0] == legacy_title
+          and len(legacy_rows) > LEGACY_TABLE_TITLE_ROW + 1
+          and legacy_rows[LEGACY_COMPANY_HEADER_ROW][COMPANY_PANEL_STARTS["MMPP"]] == "MMPP"
+          and legacy_rows[LEGACY_COMPANY_HEADER_ROW][COMPANY_PANEL_STARTS["GMM"]] == "GMM"
+          and [legacy_rows[LEGACY_TABLE_TITLE_ROW][panel_start] for panel_start in PANEL_STARTS]
+          in (legacy_panel_titles, legacy_preview_panel_titles)
+          and all(
+              legacy_rows[LEGACY_TABLE_TITLE_ROW + 1][panel_start:panel_start + PANEL_WIDTH] == PANEL_HEADERS
+              for panel_start in PANEL_STARTS
+          )
+      )
+      if legacy_layout:
+          legacy_manual_cells = [
+              (LEGACY_DATA_START_ROW + cluster_index, panel_start + column_offset)
+              for company, _table_index, panel_start in PANEL_LAYOUT
+              for cluster_index in range(len(ROSTER[company]))
+              for column_offset in (2, 4)
+          ]
+          if any(
+              row_index < len(legacy_rows)
+              and column_index < len(legacy_rows[row_index])
+              and str(legacy_rows[row_index][column_index] or "").strip()
+              for row_index, column_index in legacy_manual_cells
+          ):
+              raise RuntimeError("legacy preview has manual input; refusing a no-backup rewrite")
+          next_block = worksheet.get(
+              f"A{LEGACY_MONTH_BLOCK_ROWS + 1}:{existing_last_column}{LEGACY_MONTH_BLOCK_ROWS * 2}",
+              value_render_option="FORMULA",
+          )
+          if any(str(value).strip() for row in next_block for value in row):
+              raise RuntimeError("legacy preview is followed by other monthly data; refusing to shift it")
+
+      if target_has_values:
+          new_company_headers_match = (
+              target_existing[COMPANY_HEADER_ROW][COMPANY_PANEL_STARTS["MMPP"]] == "MMPP"
+              and target_existing[COMPANY_HEADER_ROW][COMPANY_PANEL_STARTS["GMM"]] == "GMM"
+          )
+          existing_panel_titles = (
+              [] if legacy_layout else [
+                  target_existing[TABLE_TITLE_ROW][panel_start]
+                  if panel_start < len(target_existing[TABLE_TITLE_ROW]) else ""
+                  for panel_start in PANEL_STARTS
+              ]
+          )
+          if (
+              not legacy_layout
+              and not (
+                  new_company_headers_match
+                   and existing_panel_titles in (
+                       expected_panel_titles,
+                       preview_panel_titles,
+                       legacy_panel_titles,
+                       legacy_preview_panel_titles,
+                   )
+              )
+          ):
+              raise RuntimeError("Sheet9 target month contains unmanaged content; refusing to overwrite")
+          if any(str(value).strip() for row in target_existing for value in row[MAX_COLUMNS:]):
+              raise RuntimeError("Sheet9 target month contains values outside the managed range")
+
+      metadata = spreadsheet.fetch_sheet_metadata(params={
+          "fields": (
+              "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),merges,"
+              "protectedRanges(protectedRangeId,description,range,warningOnly,unprotectedRanges,editors))"
+          ),
+      })
+      target_sheets = [
+          sheet for sheet in metadata.get("sheets", [])
+          if sheet.get("properties", {}).get("sheetId") == worksheet.id
+      ]
+      if len(target_sheets) != 1 or target_sheets[0].get("properties", {}).get("title") != worksheet_title:
+          raise RuntimeError("Sheet9 worksheet metadata does not match the configured target")
+      current_protections = target_sheets[0].get("protectedRanges", [])
+      if any(
+          not str(protected_range.get("description", "")).startswith(PROTECTION_DESCRIPTION + ":")
+          for protected_range in current_protections
+      ):
+          raise RuntimeError("Sheet9 contains an unmanaged protected range; refusing to change it")
+
+      desired_merges = [{
+          "sheetId": worksheet.id,
+          "startRowIndex": block_start_index + COMPANY_HEADER_ROW,
+          "endRowIndex": block_start_index + COMPANY_HEADER_ROW + 1,
+          "startColumnIndex": COMPANY_PANEL_STARTS["MMPP"],
+          "endColumnIndex": COMPANY_PANEL_STARTS["GMM"] - PANEL_SPACER,
+      }, {
+          "sheetId": worksheet.id,
+          "startRowIndex": block_start_index + COMPANY_HEADER_ROW,
+          "endRowIndex": block_start_index + COMPANY_HEADER_ROW + 1,
+          "startColumnIndex": COMPANY_PANEL_STARTS["GMM"],
+          "endColumnIndex": MAX_COLUMNS,
+      }]
+      for _company, _table_index, panel_start in PANEL_LAYOUT:
+          desired_merges.append({
+              "sheetId": worksheet.id,
+              "startRowIndex": block_start_index + TABLE_TITLE_ROW,
+              "endRowIndex": block_start_index + TABLE_TITLE_ROW + 1,
+              "startColumnIndex": panel_start,
+              "endColumnIndex": panel_start + PANEL_WIDTH,
+          })
+      desired_merge_keys = {
+          json.dumps(merge, sort_keys=True)
+          for merge in desired_merges
+      }
+      current_merges = [merge for merge in target_sheets[0].get("merges", []) if merge.get("sheetId") == worksheet.id]
+      if legacy_layout:
+          legacy_merges = [{
+              "sheetId": worksheet.id,
+              "startRowIndex": 0,
+              "endRowIndex": 1,
+              "startColumnIndex": 0,
+              "endColumnIndex": MAX_COLUMNS,
+          }, {
+              "sheetId": worksheet.id,
+              "startRowIndex": 1,
+              "endRowIndex": 2,
+              "startColumnIndex": COMPANY_PANEL_STARTS["MMPP"],
+              "endColumnIndex": COMPANY_PANEL_STARTS["GMM"] - PANEL_SPACER,
+          }, {
+              "sheetId": worksheet.id,
+              "startRowIndex": 1,
+              "endRowIndex": 2,
+              "startColumnIndex": COMPANY_PANEL_STARTS["GMM"],
+              "endColumnIndex": MAX_COLUMNS,
+          }]
+          legacy_merges.extend({
+              "sheetId": worksheet.id,
+              "startRowIndex": 2,
+              "endRowIndex": 3,
+              "startColumnIndex": panel_start,
+              "endColumnIndex": panel_start + PANEL_WIDTH,
+          } for panel_start in PANEL_STARTS)
+          if {json.dumps(merge, sort_keys=True) for merge in current_merges} != {
+              json.dumps(merge, sort_keys=True) for merge in legacy_merges
+          }:
+              raise RuntimeError("legacy preview has unexpected merged ranges; refusing a no-backup rewrite")
+          existing_block_merges = current_merges
+      else:
+          existing_block_merges = [
+              merge for merge in current_merges
+              if block_start_index <= merge.get("startRowIndex", -1) < block_end_index
+          ]
+          if any(json.dumps(merge, sort_keys=True) not in desired_merge_keys for merge in existing_block_merges):
+              raise RuntimeError("Sheet9 target month contains an unmanaged merged range; refusing to change it")
+      unmerge_requests = [
+          {"unmergeCells": {"range": merge}}
+          for merge in existing_block_merges
+      ]
+      merge_requests = [
+          {"mergeCells": {"range": merge, "mergeType": "MERGE_ALL"}}
+          for merge in desired_merges
+      ]
+
+      def rgb(hex_value):
+          value = hex_value.lstrip("#")
+          return {
+              "red": int(value[0:2], 16) / 255,
+              "green": int(value[2:4], 16) / 255,
+              "blue": int(value[4:6], 16) / 255,
+          }
+
+      def cell_data(value):
+          if value == "" or value is None:
+              return {"userEnteredValue": {"stringValue": ""}}
+          if isinstance(value, bool):
+              return {"userEnteredValue": {"boolValue": value}}
+          if isinstance(value, int):
+              return {"userEnteredValue": {"numberValue": value}}
+          if isinstance(value, str) and value.startswith("="):
+              return {"userEnteredValue": {"formulaValue": value}}
+          return {"userEnteredValue": {"stringValue": str(value)}}
+
+      legacy_cleanup_requests = []
+      if legacy_layout:
+          legacy_clear_range = {
+              "sheetId": worksheet.id,
+              "startRowIndex": 0,
+              "endRowIndex": LEGACY_MONTH_BLOCK_ROWS,
+              "startColumnIndex": 0,
+              "endColumnIndex": MAX_COLUMNS,
+          }
+          legacy_cleanup_requests.extend((
+              {"updateCells": {
+                  "range": legacy_clear_range,
+                  "rows": [{"values": [cell_data("") for _ in range(MAX_COLUMNS)]} for _ in range(LEGACY_MONTH_BLOCK_ROWS)],
+                  "fields": "userEnteredValue",
+              }},
+              {"repeatCell": {
+                  "range": legacy_clear_range,
+                  "cell": {"userEnteredFormat": {}},
+                  "fields": "userEnteredFormat",
+              }},
+              {"updateBorders": {
+                  "range": legacy_clear_range,
+                  "top": {"style": "NONE"},
+                  "bottom": {"style": "NONE"},
+                  "left": {"style": "NONE"},
+                  "right": {"style": "NONE"},
+                  "innerHorizontal": {"style": "NONE"},
+                  "innerVertical": {"style": "NONE"},
+              }},
+          ))
+
+      def monthly_start_for_index(index):
+          year, month = (int(part) for part in start_month.split("-"))
+          absolute_month = year * 12 + month - 1 + index
+          return f"{absolute_month // 12:04d}-{absolute_month % 12 + 1:02d}"
+
+      def column_runs(columns):
+          runs = []
+          for column in sorted(columns):
+              if runs and column == runs[-1][1]:
+                  runs[-1] = (runs[-1][0], column + 1)
+              else:
+                  runs.append((column, column + 1))
+          return runs
+
+      def row_runs(editable_by_row):
+          runs = []
+          start = 0
+          prior = frozenset(editable_by_row.get(0, set()))
+          for row_index in range(1, MONTH_BLOCK_ROWS + 1):
+              current = (
+                  frozenset(editable_by_row.get(row_index, set()))
+                  if row_index < MONTH_BLOCK_ROWS else None
+              )
+              if current != prior:
+                  runs.append((start, row_index, prior))
+                  start = row_index
+                  prior = current
+          return runs
+
+      desired_protections = {}
+      writer_editors = [configured_writer]
+      input_editors = sorted(set(configured_protection_editors) | {configured_writer})
+      unprotected_input_ranges = []
+      for protected_month_index in range(max_month_index + 1):
+          protected_month = monthly_start_for_index(protected_month_index)
+          editable_by_row = defaultdict(set)
+          for local_start, local_end, column in editable_templates:
+              for local_row in range(local_start, local_end):
+                  editable_by_row[local_row].add(column)
+          for local_start, local_end, editable_columns in row_runs(editable_by_row):
+              if not editable_columns:
+                  continue
+              start_row = protected_month_index * MONTH_BLOCK_STRIDE + local_start
+              end_row = protected_month_index * MONTH_BLOCK_STRIDE + local_end
+              for start_column, end_column in column_runs(editable_columns):
+                  grid_range = {
+                      "sheetId": worksheet.id,
+                      "startRowIndex": start_row,
+                      "endRowIndex": end_row,
+                      "startColumnIndex": start_column,
+                      "endColumnIndex": end_column,
+                  }
+                  description = (
+                      f"{PROTECTION_DESCRIPTION}:INPUT:{protected_month}:"
+                      f"R{local_start:02d}-{local_end:02d}:"
+                      f"C{start_column:02d}-{end_column:02d}"
+                  )
+                  if description in desired_protections:
+                      raise RuntimeError("duplicate managed Sheet9 protection description")
+                  unprotected_input_ranges.append(grid_range)
+                  desired_protections[description] = {
+                      "range": grid_range,
+                      "description": description,
+                      "warningOnly": False,
+                      "unprotectedRanges": [],
+                      "editors": {"users": input_editors, "domainUsersCanEdit": False},
+                  }
+
+      computed_description = PROTECTION_DESCRIPTION + ":COMPUTED"
+      desired_protections[computed_description] = {
+          "range": {"sheetId": worksheet.id},
+          "description": computed_description,
+          "warningOnly": False,
+          "unprotectedRanges": unprotected_input_ranges,
+          "editors": {"users": writer_editors, "domainUsersCanEdit": False},
+      }
+
+      def protection_matches(actual, desired):
+          editors = actual.get("editors") or {}
+          users = editors.get("users") or [] if isinstance(editors, dict) else None
+          groups = editors.get("groups") or [] if isinstance(editors, dict) else None
+          actual_holes = actual.get("unprotectedRanges") or []
+          desired_holes = desired.get("unprotectedRanges") or []
+          if (
+              not isinstance(editors, dict)
+              or not isinstance(users, list)
+              or not isinstance(groups, list)
+              or not isinstance(actual_holes, list)
+              or not isinstance(desired_holes, list)
+          ):
+              return False
+          return (
+              actual.get("range") == desired["range"]
+              and actual.get("warningOnly", False) is False
+              and sorted(json.dumps(area, sort_keys=True) for area in actual_holes)
+              == sorted(json.dumps(area, sort_keys=True) for area in desired_holes)
+              and _editors_match(editors, desired["editors"]["users"], implicit_owner_emails)
+              and not groups
+              and editors.get("domainUsersCanEdit", False) is False
+          )
+
+      existing_protections = {}
+      stale_protections = []
+      for protected_range in current_protections:
+          description = protected_range.get("description")
+          if description in existing_protections:
+              raise RuntimeError("duplicate managed Sheet9 protected range; refusing to repair")
+          if type(protected_range.get("protectedRangeId")) is not int:
+              raise RuntimeError("managed Sheet9 protected range has no stable ID")
+          if description in desired_protections:
+              existing_protections[description] = protected_range
+          else:
+              stale_protections.append(protected_range)
+
+      input_protection_requests = []
+      parent_update_request = None
+      for description, desired in desired_protections.items():
+          current = existing_protections.get(description)
+          if current is None:
+              if description != computed_description:
+                  input_protection_requests.append({"addProtectedRange": {"protectedRange": desired}})
+              continue
+          if not protection_matches(current, desired):
+              request = {"updateProtectedRange": {
+                  "protectedRange": {
+                      "protectedRangeId": current["protectedRangeId"],
+                      **desired,
+                  },
+                  "fields": "range,description,warningOnly,unprotectedRanges,editors",
+              }}
+              if description == computed_description:
+                  parent_update_request = request
+              else:
+                  input_protection_requests.append(request)
+
+      stale_protection_requests = [
+          {"deleteProtectedRange": {"protectedRangeId": protected_range["protectedRangeId"]}}
+          for protected_range in stale_protections
+      ]
+
+      block_range = {
+          "sheetId": worksheet.id,
+          "startRowIndex": block_start_index,
+          "endRowIndex": block_end_index,
+          "startColumnIndex": 0,
+          "endColumnIndex": MAX_COLUMNS,
+      }
+      style_requests = [
+          {
+              "updateSheetProperties": {
+                  "properties": {
+                      "sheetId": worksheet.id,
+                      "gridProperties": {
+                          "rowCount": max(worksheet.row_count, protected_end_index),
+                          "columnCount": max(worksheet.col_count, MAX_COLUMNS),
+                          "frozenRowCount": 0,
+                          "hideGridlines": True,
+                      },
+                  },
+                  "fields": "gridProperties.rowCount,gridProperties.columnCount,gridProperties.frozenRowCount,gridProperties.hideGridlines",
+              }
+          },
+          *unmerge_requests,
+          *legacy_cleanup_requests,
+          {
+              "updateCells": {
+                  "range": block_range,
+                  "rows": [{"values": [cell_data(value) for value in row]} for row in rows],
+                  "fields": "userEnteredValue",
+              }
+          },
+          *merge_requests,
+          {
+              "repeatCell": {
+                  "range": block_range,
+                  "cell": {
+                      "userEnteredFormat": {
+                          "backgroundColor": rgb(PALETTE["white"]),
+                          "textFormat": {
+                              "foregroundColor": rgb(PALETTE["text"]),
+                              "fontFamily": "Calibri",
+                              "fontSize": 11,
+                              "bold": False,
+                          },
+                          "verticalAlignment": "MIDDLE",
+                      }
+                  },
+                  "fields": "userEnteredFormat.backgroundColor,userEnteredFormat.textFormat,userEnteredFormat.verticalAlignment",
+              }
+          },
+      ]
+
+      def add_row_style(row_index, font_size, bold, horizontal_alignment="LEFT"):
+          style_requests.append({
+              "repeatCell": {
+                  "range": {
+                      "sheetId": worksheet.id,
+                      "startRowIndex": block_start_index + row_index,
+                      "endRowIndex": block_start_index + row_index + 1,
+                      "startColumnIndex": 0,
+                      "endColumnIndex": MAX_COLUMNS,
+                  },
+                  "cell": {
+                      "userEnteredFormat": {
+                          "backgroundColor": rgb(PALETTE["white"]),
+                          "textFormat": {
+                              "foregroundColor": rgb(PALETTE["text"]),
+                              "fontFamily": "Calibri",
+                              "fontSize": font_size,
+                              "bold": bold,
+                          },
+                          "horizontalAlignment": horizontal_alignment,
+                          "verticalAlignment": "MIDDLE",
+                      }
+                  },
+                  "fields": "userEnteredFormat.backgroundColor,userEnteredFormat.textFormat,userEnteredFormat.horizontalAlignment,userEnteredFormat.verticalAlignment",
+              }
+          })
+
+      add_row_style(0, 15, True, "CENTER")
+      add_row_style(1, 10, False)
+      add_row_style(2, 10, False)
+      for row_index in table_title_rows:
+          add_row_style(row_index, 12, True, "CENTER")
+      for row_index in company_header_rows + table_header_rows:
+          add_row_style(row_index, 11, True, "CENTER")
+      for row_index in subtotal_rows:
+          add_row_style(row_index, 11, True)
+      company_header_ranges = {
+          "MMPP": (COMPANY_PANEL_STARTS["MMPP"], COMPANY_PANEL_STARTS["GMM"] - PANEL_SPACER),
+          "GMM": (COMPANY_PANEL_STARTS["GMM"], MAX_COLUMNS),
+      }
+      for company, color_key in (("MMPP", "mmpp_header"), ("GMM", "gmm_header")):
+          start_column, end_column = company_header_ranges[company]
+          style_requests.append({"repeatCell": {
+              "range": {
+                  "sheetId": worksheet.id,
+                  "startRowIndex": block_start_index + COMPANY_HEADER_ROW,
+                  "endRowIndex": block_start_index + COMPANY_HEADER_ROW + 1,
+                  "startColumnIndex": start_column,
+                  "endColumnIndex": end_column,
+              },
+              "cell": {"userEnteredFormat": {"backgroundColor": rgb(PALETTE[color_key])}},
+              "fields": "userEnteredFormat.backgroundColor",
+          }})
+
+      numeric_columns = {
+          panel_start + column
+          for _company, _table_index, panel_start in PANEL_LAYOUT
+          for column in (1, 2, 3)
+      }
+      for column in sorted(numeric_columns):
+          style_requests.append({
+              "repeatCell": {
+                  "range": {
+                      "sheetId": worksheet.id,
+                      "startRowIndex": block_start_index,
+                      "endRowIndex": block_end_index,
+                      "startColumnIndex": column,
+                      "endColumnIndex": column + 1,
+                  },
+                  "cell": {
+                      "userEnteredFormat": {
+                          "horizontalAlignment": "RIGHT",
+                          "numberFormat": {"type": "NUMBER", "pattern": ACCOUNTING_NUMBER_FORMAT},
+                      }
+                  },
+                  "fields": "userEnteredFormat.horizontalAlignment,userEnteredFormat.numberFormat",
+              }
+          })
+      thin_border = {
+          "style": "SOLID",
+          "colorStyle": {"rgbColor": rgb("#c8cdd2")},
+      }
+      strong_border = {
+          "style": "SOLID_MEDIUM",
+          "colorStyle": {"rgbColor": rgb("#68737d")},
+      }
+      style_requests.append({"updateBorders": {
+          "range": block_range,
+          "top": thin_border,
+          "bottom": thin_border,
+          "left": strong_border,
+          "right": strong_border,
+          "innerHorizontal": thin_border,
+          "innerVertical": thin_border,
+      }})
+      for _company, _table_index, panel_start in PANEL_LAYOUT:
+          style_requests.append({"updateBorders": {
+              "range": {
+                  "sheetId": worksheet.id,
+                  "startRowIndex": block_start_index + TABLE_TITLE_ROW,
+                  "endRowIndex": block_start_index + TOTAL_ROW + 1,
+                  "startColumnIndex": panel_start,
+                  "endColumnIndex": panel_start + PANEL_WIDTH,
+              },
+              "top": strong_border,
+              "bottom": strong_border,
+              "left": strong_border,
+              "right": strong_border,
+          }})
+      divider_border = {
+          "style": "SOLID_THICK",
+          "colorStyle": {"rgbColor": rgb(PALETTE["company_divider"])},
+      }
+      company_divider_column = COMPANY_PANEL_STARTS["GMM"] - PANEL_SPACER
+      style_requests.append({"updateBorders": {
+          "range": {
+              "sheetId": worksheet.id,
+              "startRowIndex": block_start_index,
+              "endRowIndex": block_end_index,
+              "startColumnIndex": company_divider_column,
+              "endColumnIndex": company_divider_column + 1,
+          },
+          "left": divider_border,
+          "right": divider_border,
+      }})
+      for company, edge in (("MMPP", "right"), ("GMM", "left")):
+          company_start = COMPANY_PANEL_STARTS[company]
+          company_end = (
+              COMPANY_PANEL_STARTS["GMM"] - PANEL_SPACER
+              if company == "MMPP"
+              else MAX_COLUMNS
+          )
+          style_requests.append({"updateBorders": {
+              "range": {
+                  "sheetId": worksheet.id,
+                  "startRowIndex": block_start_index,
+                  "endRowIndex": block_end_index,
+                  "startColumnIndex": company_start,
+                  "endColumnIndex": company_end,
+              },
+              edge: divider_border,
+          }})
+      style_requests.append({
+          "updateDimensionProperties": {
+              "range": {
+                  "sheetId": worksheet.id,
+                  "dimension": "ROWS",
+                  "startIndex": block_start_index,
+                  "endIndex": block_start_index + 1,
+              },
+              "properties": {"pixelSize": 34},
+              "fields": "pixelSize",
+          }
+      })
+      widths = []
+      for panel_index in range(PANEL_COUNT):
+          widths.extend((110, 145, 145, 130, 170))
+          if panel_index < PANEL_COUNT - 1:
+              widths.append(22)
+      for index, width in enumerate(widths):
+          style_requests.append({
+              "updateDimensionProperties": {
+                  "range": {
+                      "sheetId": worksheet.id,
+                      "dimension": "COLUMNS",
+                      "startIndex": index,
+                      "endIndex": index + 1,
+                  },
+                  "properties": {"pixelSize": width},
+                  "fields": "pixelSize",
+              }
+          })
+      grid_request = style_requests[0]
+      style_requests = style_requests[1:]
+
+      def send_chunks(requests):
+          for start in range(0, len(requests), 200):
+              spreadsheet.batch_update({"requests": requests[start:start + 200]})
+
+      parent_current = existing_protections.get(computed_description)
+      parent_desired = desired_protections[computed_description]
+      if (
+          parent_current is None
+          and len(input_protection_requests) + len(stale_protection_requests) + 1 > 200
+      ):
+          temporary_parent = {**parent_desired, "unprotectedRanges": []}
+          response = spreadsheet.batch_update({"requests": [
+              grid_request,
+              {"addProtectedRange": {"protectedRange": temporary_parent}},
+          ]})
+          try:
+              parent_id = response["replies"][1]["addProtectedRange"]["protectedRange"]["protectedRangeId"]
+          except (KeyError, IndexError, TypeError):
+              raise RuntimeError("Sheet9 full-sheet protection ID was not returned") from None
+          if type(parent_id) is not int:
+              raise RuntimeError("Sheet9 full-sheet protection ID is invalid")
+          send_chunks(input_protection_requests)
+          spreadsheet.batch_update({"requests": [{"updateProtectedRange": {
+              "protectedRange": {"protectedRangeId": parent_id, **parent_desired},
+              "fields": "range,description,warningOnly,unprotectedRanges,editors",
+          }}]})
+          send_chunks(stale_protection_requests)
+          send_chunks(style_requests)
+      else:
+          if parent_current is None:
+              protection_requests = [
+                  {"addProtectedRange": {"protectedRange": parent_desired}},
+                  *input_protection_requests,
+                  *stale_protection_requests,
+              ]
+          else:
+              protection_requests = list(input_protection_requests)
+              if parent_update_request is not None:
+                  protection_requests.append(parent_update_request)
+              protection_requests.extend(stale_protection_requests)
+          if len([grid_request, *protection_requests, *style_requests]) <= 200:
+              spreadsheet.batch_update({"requests": [
+                  grid_request,
+                  *protection_requests,
+                  *style_requests,
+              ]})
+          else:
+              spreadsheet.batch_update({"requests": [grid_request]})
+              send_chunks(protection_requests)
+              send_chunks(style_requests)
+
+      readback = worksheet.get(
+          f"A{block_start_row}:{_column_letter(MAX_COLUMNS - 1)}{block_end_row}",
+          value_render_option="FORMULA",
+      )
+      if (
+          not readback
+          or not readback[COMPANY_HEADER_ROW]
+          or readback[COMPANY_HEADER_ROW][COMPANY_PANEL_STARTS["MMPP"]] != "MMPP"
+          or readback[COMPANY_HEADER_ROW][COMPANY_PANEL_STARTS["GMM"]] != "GMM"
+      ):
+          raise RuntimeError("Sheet9 company header readback verification failed")
+      if len(readback) < len(rows):
+          readback.extend([[] for _ in range(len(rows) - len(readback))])
+      for row_index, expected_row in enumerate(rows):
+          actual_row = readback[row_index]
+          for column_index, expected_value in enumerate(expected_row):
+              actual_value = actual_row[column_index] if column_index < len(actual_row) else ""
+              if isinstance(expected_value, int):
+                  try:
+                      matches = Decimal(str(actual_value)) == Decimal(expected_value)
+                  except (InvalidOperation, ValueError):
+                      matches = False
+              else:
+                  matches = str(actual_value or "") == str(expected_value or "")
+              if not matches:
+                  raise RuntimeError("Sheet9 readback value mismatch")
+      for row_index in table_title_rows:
+          expected_table_title = rows[row_index][0]
+          if (
+              row_index >= len(readback)
+              or not readback[row_index]
+              or readback[row_index][0] != expected_table_title
+          ):
+              raise RuntimeError("Sheet9 table-heading verification failed")
+
+      final_metadata = spreadsheet.fetch_sheet_metadata(params={
+          "fields": (
+              "sheets(properties(sheetId,title),"
+              "merges,protectedRanges(protectedRangeId,description,range,warningOnly,unprotectedRanges,editors))"
+          ),
+      })
+      final_sheets = [
+          sheet for sheet in final_metadata.get("sheets", [])
+          if sheet.get("properties", {}).get("sheetId") == worksheet.id
+      ]
+      if len(final_sheets) != 1:
+          raise RuntimeError("Sheet9 protection readback did not identify one worksheet")
+      final_protection_list = final_sheets[0].get("protectedRanges", [])
+      final_protections = {
+          protected_range.get("description"): protected_range
+          for protected_range in final_protection_list
+      }
+      if len(final_protections) != len(final_protection_list):
+          raise RuntimeError("Sheet9 protection readback contains duplicate descriptions")
+      if set(final_protections) != set(desired_protections):
+          raise RuntimeError("Sheet9 managed protection readback set mismatch")
+      for description, desired in desired_protections.items():
+          actual = final_protections[description]
+          if not protection_matches(actual, desired):
+              raise RuntimeError("Sheet9 managed protection readback mismatch")
+      final_block_merges = [
+          merge for merge in final_sheets[0].get("merges", [])
+          if merge.get("sheetId") == worksheet.id
+          and block_start_index <= merge.get("startRowIndex", -1) < block_end_index
+      ]
+      final_merge_keys = {json.dumps(merge, sort_keys=True) for merge in final_block_merges}
+      if final_merge_keys != desired_merge_keys:
+          raise RuntimeError("Sheet9 title/company merge readback mismatch")
+
+      result = {
+          "status": "COMPLETE",
+          "sheet": worksheet_title,
+          "report_month": report_month,
+          "month_index": month_index,
+          "protected_through_month": monthly_start_for_index(max_month_index),
+          "table_count": len(TABLES),
+          "rows_written": len(rows),
+          "editable_input_range_count": sum(
+              1 for protection in desired_protections.values()
+              if protection["editors"]["users"] == input_editors
+          ),
+      }
+      with open("monthly_fee_summary_result.json", "w", encoding="utf-8") as output:
+          json.dump(result, output, ensure_ascii=True, separators=(",", ":"))
+      print(
+          f"Monthly fee summary published: report_month={report_month}, tables={len(TABLES)}, "
+          f"rows={len(rows)}, sheet={worksheet_title}"
+      )

@@ -37,6 +37,7 @@ scraper images provide Chromium through their browser base image. See the
 
 - [Cell-format guide](finpay_cluster_cell/docs/operating-guide.md) and
   [cell-format production replication](finpay_cluster_cell/docs/production-replication.md).
+- The independent monthly fee summary is `finpay_cluster_cell/workflows/finpay_cell_monthly_fee_summary_v1.yml`; it reads one selected month from `finpay_txn`, rewrites only that month's block in the existing Sheet9 tab, and does not require an image build.
 - [Legacy v5 guide](finpay_cluster/docs/operating-guide.md),
   [reversal/monthly implementation plan](finpay_cluster/docs/reversal-monthly-implementation-plan.md),
   and [legacy release notes](finpay_cluster/docs/production-replication.md).
