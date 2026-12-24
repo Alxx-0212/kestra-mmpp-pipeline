@@ -20,7 +20,7 @@ register it in Kestra or apply it to a database.
 | Capability | State |
 |---|---|
 | Cell acquisition and four-tab reporting | Implemented through the compatibility flows below. |
-| Monthly fee summary | Implemented as an independent, schedule-disabled Kestra flow that reads `finpay_txn` and writes one monthly block to the existing Sheet9 tab. |
+| Monthly fee summary | Implemented as an independent, schedule-disabled Kestra flow that reads `finpay_txn` and writes one monthly block to the existing Sheet13 tab. |
 | Independent subpackages, date-range acquisition, and staged cell tasks | Implemented; range inputs and task boundaries below. |
 | Cell running SALDO | The database stores no cumulative balance; Sheet formulas calculate SALDO from persisted history and leave it explicitly unverified when required history is missing. The reporting boundary is October 1, 2026. |
 | Cell publication targets | Configure the destination name/optional pinned ID, writer, and Finance editors through Kestra secrets or per-flow variables. Name-only targets create a missing workbook; missing alias tabs are provisioned automatically. A missing pinned ID fails closed. |
@@ -38,7 +38,7 @@ legacy v5 entry points.
 |---|---|---|
 | Cell format | `finpay_cell_range_v1` | `finpay_cell_day_v1` in date-scoped mode, with four explicit stages. |
 | Bulk cell | `finpay_cell_bulk_v1` | Range acquisition/preprocessing, persist every selected cluster/date, then publish date blocks. |
-| Monthly fee summary | `finpay_cell_monthly_fee_summary_v1` | Read-only `CopyOut` for one selected month, then replace only that month's four-table block in Sheet9. |
+| Monthly fee summary | `finpay_cell_monthly_fee_summary_v1` | Read-only `CopyOut` for one selected month, then replace only that month's five-table-per-company block in Sheet13. |
 
 Daily scheduling is owned by `finpay_cell_daily_trigger_v1`, which calls the
 manual date-explicit `finpay_cell_range_v1` flow.
@@ -73,52 +73,68 @@ rejects months before the reporting boundary or after the previous complete
 month. The SQL task reads only `public.finpay_cell_current_results_v1`; it does
 not modify database tables, source generations, or daily workflow output.
 
-The one-sheet monthly summary has four fee cases: NGRS `RECHARGEFEE`, expected
-recharge-out cluster fee, ST `SELLTHRUFEE`, and hold ST `SELLTHRUSALESFEE`. All
-four fee tables for MMPP appear horizontally, followed by all four GMM fee tables
-in the same strip. Each table has five columns: `CLUSTER`, `FEE SISTEM`,
+The one-sheet monthly summary has five fee cases: NGRS `RECHARGEFEE`, expected
+recharge-out cluster fee, ST `SELLTHRUFEE`, BAR A SLSFEE from ST transactions,
+and BAR B DISBURSEMENT summary. All five fee tables for MMPP appear horizontally,
+followed by all five GMM fee tables in the same strip. Each table has five columns: `CLUSTER`, `FEE SISTEM`,
 `FEE TELKOMSEL`, `GAP`, and `KETERANGAN`; one spacer column separates adjacent
 tables and the company groups. The month block has one `TOTAL` per table, no
 combined MMPP+GMM total, and repeats vertically for each month. MMPP contains
 PKY, MRT, BGI, TNT, TDR, and MRW; GMM contains BOLMONG and KOTAMOBAGU. GMM uses
-two cluster rows and leaves the remaining cluster slots empty so its totals align
-with MMPP. Fee values are gross; reversal rows are not netted.
+two cluster rows and shows its TOTAL immediately after the second cluster. GMM
+tables use the same cell borders as MMPP without spacer-column connectors. The
+area below the GMM totals is merged into whitespace without
+vertical borders. Fee values are gross; reversal rows are not netted.
 
 `FEE SISTEM` for NGRS uses the recorded DB `RECHARGEFEE` amount; the Rp20
 per-transaction value is a business rule, not a stored rate field. Expected
 recharge-out fee uses the transaction count multiplied by Rp200; the count is
-not a display column, and Rp200 is stated in the section title. ST and hold ST
-use their respective recorded DB amounts. The Finance report value is entered
-manually in `FEE TELKOMSEL` for all four sections. `GAP` is a locked formula,
+not a display column, and Rp200 is stated in the section title. ST and BAR A
+SLSFEE use their recorded DB amounts. BAR B DISBURSEMENT uses the recorded
+`DISBURSEMENT` `Sum_of_Kredit` amount. The supplied CMS workbook contained no
+classifiable DISBURSEMENT rows, so this confirmed field mapping was not inferred
+from that sample. The Finance report value is entered
+manually in `FEE TELKOMSEL` for all five sections. `GAP` is a locked formula,
 `FEE SISTEM - FEE TELKOMSEL`, and remains blank until its Telkomsel input is
-entered. `KETERANGAN` is editable. Company total rows sum each column, including
-partial Telkomsel and GAP inputs.
+entered. `KETERANGAN` is a locked formula on detail rows; TOTAL rows stay blank.
+It is blank until a Telkomsel input exists, `SESUAI` when GAP is zero, and
+otherwise shows `BELUM SESUAI, FEE FINPAY < TOTAL FEE YANG TERCATAT` or the
+corresponding `>` message. Only `BELUM SESUAI` text is red; `SESUAI` stays black.
+Company total rows sum each column, including partial Telkomsel and GAP inputs.
 
 Coverage is checked for every configured cell and calendar day in every month.
 Missing cell-days, malformed summary payloads, unexpected cells, or an incomplete
-month fail before a Sheet request is made. Sheet9 must already exist; this flow
-does not create or initialize a worksheet. Each month occupies ten content rows
-in a 47-column A:AU block, indexed from the `2026-10` reporting boundary, with
-one blank spacer row before the next month. The first row contains only the two
-company bands; the eight five-column fee tables follow horizontally. Every
-fee-table title repeats the report month/year. The old source/status metadata
-rows and global month title are omitted. MMPP and GMM company headers have
-distinct soft colors and a thick divider; all fee-table cells have borders. The
-writer validates the company bands and each fee title, and refuses unmanaged
-content or protections. It rewrites
+month fail before a Sheet request is made. Sheet13 must already exist; this flow
+does not create or initialize a worksheet. Each month occupies a ten-row slot
+in a 59-column A:BG block, indexed from the `2026-10` reporting boundary, with
+two blank spacer rows before the next month. A full-width separator runs through
+each company group in the middle of that gap; the AD company-gap column itself
+has no border. Only the first block carries the MMPP/GMM company bands in Sheet
+row 1; Sheet row 1 is frozen, and later blocks omit that company band while
+repeating their table titles and column headers. Their first slot row stays
+blank for alignment. Every fee-table title repeats the report month/year. The
+old source/status metadata rows and global month title are omitted. MMPP and GMM company headers have
+distinct soft colors and thick outer edges; both companies use the same cell grid borders.
+The writer validates the company bands and each fee title, and refuses unmanaged
+content or protections. Before replacing a detected eight-table synthetic
+preview, it requires manual input cells and all following old-stride month blocks
+through the latest complete month to be empty, and rejects content outside the
+old grid. It also recognizes the exact prior ten-panel GMM whitespace merges;
+unexpected merge or protection state fails closed. It rewrites
 only the selected month's block; other months, workbook tabs, and workbook
 sharing remain unchanged.
 
 The layout follows the Finance reference's white, minimal format with Calibri
-headers, accounting number formats, merged section/company titles, and hidden
-gridlines. Borders appear on every table cell, with stronger panel edges as
-separators. It removes visible cluster IDs, per-row company labels, counts, and
-row-type fields. Rerunning a month rebuilds the complete block and resets that
-month's FEE TELKOMSEL and KETERANGAN inputs to blank; this remains a stateless,
+headers, centered horizontal/vertical alignment for every table cell, accounting
+number formats, merged section/company titles, and hidden gridlines. Both MMPP
+and GMM table cells retain the same grid borders. It removes
+visible cluster IDs, per-row company labels, counts, and row-type fields. Rerunning a month rebuilds the complete block, resets that month's FEE TELKOMSEL
+inputs, and recalculates its KETERANGAN formulas; this remains a stateless,
 one-way Sheet view and does not preserve manual values across reruns.
 
-One managed full-sheet protection locks Sheet9. Only FEE TELKOMSEL and KETERANGAN
-input ranges are exceptions, each with a strict Finance-editor range protection.
+One managed full-sheet protection locks Sheet13. Only FEE TELKOMSEL input ranges
+are exceptions, each with a strict Finance-editor range protection; KETERANGAN
+remains computed and locked.
 `FINPAY_PROTECTION_EDITOR_EMAILS` is the input-cell allowlist and must be a subset
 of `FINPAY_CELL_FINANCE_EMAILS`; the service-account writer can also rewrite those
 inputs. Managed protection metadata is read and verified without reading cell
